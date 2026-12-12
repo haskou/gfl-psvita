@@ -1,0 +1,50 @@
+"""Checks for the startup asset contract and Vita package identity."""
+import io
+import struct
+
+from tests.support import ROOT
+
+
+def test_vita_data_folder_is_independent_of_the_install_title_id():
+    source = (ROOT / "runtime/main.cpp").read_text(encoding="utf-8")
+    assert 'static constexpr const char* vitaData = "ux0:data/GirlsFrontline";' in source
+    assert 'static constexpr const char* vitaData = "ux0:data/GFLVN0001";' in source
+    assert 'std::string root = vitaData;' in source
+    assert 'const std::string saveDir = vitaData;' in source
+
+
+def test_frame_index_has_absolute_offsets_and_length():
+    from tools.packaging.prepare_startup import write_video
+    stream = io.BytesIO()
+    write_video(stream, [b"abc", b"12345"], 24, 1)
+    data = stream.getvalue()
+    assert struct.unpack_from("<4sIII", data) == (b"GFOP", 24, 1, 2)
+    assert struct.unpack_from("<3I", data, 16) == (28, 31, 36)
+    assert data[28:] == b"abc12345"
+
+
+def test_test_package_keeps_save_identity_and_uses_the_requested_title():
+    script = (ROOT / "tools/vita/build_vita_test.sh").read_text(encoding="utf-8")
+    assert "TITLE_ID=GFLVN0002" in script
+    assert "少女前线故事版" in script
+    assert '"$WORK/sce_sys=sce_sys"' in script
+
+
+def test_splash_has_three_second_fade_in_four_second_hold_and_three_second_fade_out():
+    source = (ROOT / "runtime/main.cpp").read_text(encoding="utf-8")
+    assert "fadeSplash(still.get(), 3000, true)" in source
+    assert "waitSplash(4000)" in source
+    assert "fadeSplash(still.get(), 3000, false)" in source
+
+
+def test_startup_precedes_title_and_title_music_is_started_in_the_menu():
+    source = (ROOT / "runtime/main.cpp").read_text(encoding="utf-8")
+    assert source.index("!p.playStartup()") < source.index("int categoryIndex = p.pickScene")
+    menu = source.split("int Player::pickScene(", 1)[1].split("static std::pair<int, int>", 1)[0]
+    assert "startTitleMusic();" in menu
+    assert 'Mix_PlayMusic(curMusic, loops)' in source
+
+
+if __name__ == "__main__":
+    from tests.support import run_module_tests
+    run_module_tests(globals())

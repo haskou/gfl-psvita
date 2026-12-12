@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Regression checks for storage-friendly Vita audio playback."""
+
+
+
+from tests.support import ROOT
+SOURCE = (ROOT / "runtime/main.cpp").read_text(encoding="utf-8")
+
+
+def test_packed_music_is_buffered_before_mixer_streaming():
+    assert "std::vector<uint8_t> musicBuffer;" in SOURCE
+    assert "SDL_RWFromConstMem(musicBuffer.data()" in SOURCE
+    assert "Mix_LoadMUS_RW(memory, 1)" in SOURCE
+    assert "Mix_LoadMUS_RW(packed" not in SOURCE
+
+
+def test_music_buffer_outlives_and_is_released_after_the_track():
+    stop_body = SOURCE.split("void Player::stopMusic()", 1)[1].split(
+        "void Player::playMusic", 1
+    )[0]
+    assert stop_body.index("Mix_FreeMusic(curMusic)") < stop_body.index(
+        "musicBuffer.clear()"
+    )
+
+
+def test_audio_buffer_absorbs_short_image_decode_spikes():
+    assert "Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 4096)" in SOURCE
+
+
+def test_menu_waits_for_input_or_repeat_deadline():
+    menu = SOURCE.split("int Player::pickScene(", 1)[1].split("static std::pair<int, int>", 1)[0]
+    assert "SDL_WaitEventTimeout" in menu
+    assert "SDL_Delay(heldDirection ? 10 : 75)" not in menu
+    assert "nextRepeatAt - beforeWait" in menu
+
+
+def test_typewriter_uses_the_same_cached_texture_as_full_text():
+    helpers = SOURCE.split("void Player::drawText(", 1)[1].split("void Player::drawDialog", 1)[0]
+    assert helpers.count("getTextTexture(") >= 2
+    assert "TTF_RenderUTF8_Blended" not in helpers
+    assert "SDL_DestroyTexture" not in helpers
+
+
+if __name__ == "__main__":
+    from tests.support import run_module_tests
+
+    run_module_tests(globals())

@@ -1,0 +1,69 @@
+# Girls’ Frontline Story Player · PS Vita
+
+[简体中文](README.md) | **English**
+
+An unofficial story player for Girls’ Frontline. Python tools convert `avgtxt` into portable scene JSON, and a C++ / SDL2 runtime plays it on PS Vita and desktop. The repository does not supply the original game, a story data pack, or startup media. Use data you have the right to use.
+
+## Screenshots
+
+![Main menu showing the title art, story categories, and button hints](docs/screenshots/story-menu.jpg)
+
+| Vita home bubble | LiveArea launch screen |
+| --- | --- |
+| ![Girls’ Frontline Story Player bubble on the Vita home screen](docs/screenshots/home-bubble.jpg) | ![Girls’ Frontline Story Player LiveArea](docs/screenshots/livearea.jpg) |
+
+| Opening screen | Chinese dialogue |
+| --- | --- |
+| ![Girls’ Frontline opening screen](docs/screenshots/opening.jpg) | ![Chinese dialogue with character art and button hints](docs/screenshots/dialogue.jpg) |
+
+## Run on Vita
+
+1. Install `GFLVN0002-test.vpk` from a local build (version `00.15`, bubble title `少女前线故事版`).
+2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
+3. Optionally add a 960×544 `title.jpg` there, plus the splash, OP, and title music under `startup/`. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
+
+If `GFLVN0002` already looks for data in that directory, replace the VPK without copying the story pack again. The separate `GFLVN0001` packaging workflow uses different install and save locations.
+
+## Controls
+
+| Screen | PS Vita |
+|---|---|
+| Main menu / lists | D-pad to select, × to confirm, ○ to go back where available, □ to toggle read status for an eligible entry |
+| Story | × to advance, □ for history, △ for auto, ○ to hide or restore the UI, START to return to the menu |
+| Story choices | D-pad to select, × to confirm, START to return to the menu |
+| History / script | D-pad to scroll, ○ to close; tap the story toolbar to open the script |
+| OP | Tap the front screen or press ○ to skip; the opening still is not skippable |
+
+The footer shows the controls available on the current screen and hides with the story UI. On desktop, use the arrow keys, Enter / X, Esc, S (read state), L (history), and A (auto).
+
+## Build and develop
+
+- [Technical guide](docs/guides/vita.en.md): Vita and desktop builds, local imports, startup media, DXT, and troubleshooting.
+- From the repository root, run `python -m pip install -e .` and `python tests/run.py`. Tests requiring local corpus assets report `SKIP` when those inputs are unavailable; a passing suite is not full-corpus or hardware validation.
+
+## Repository layout
+
+```text
+runtime/                  C++ / SDL2 runtime, fonts, LiveArea, and patches
+src/gflvn/                Python story parser and scene conversion
+tools/
+├── importers/            Story, asset, event art, and chapter tree imports
+├── packaging/            Data packs, startup media, and BC texture conversion
+├── vita/                 VitaSDK, patched SDL2, and VPK builds
+└── docker/               Container environments for extraction and builds
+tests/
+├── unit/                 Python unit tests
+├── runtime/              Runtime, input, and package contract checks
+├── corpus/               Acceptance checks that require local assets
+└── golden/               Test fixtures
+docs/
+├── guides/               Maintained Chinese and English technical guides
+├── screenshots/          Images used on this page
+└── history/              Archived development plans
+data/                     Local reference packs (ignored by Git)
+assets/                   Generated assets (ignored by Git)
+research/                 Local upstream sources (ignored by Git)
+build/                    Build outputs and validation logs (ignored by Git)
+```
+
+Original project code is licensed under [MIT](LICENSE). Game assets, content shown in screenshots, names, and trademarks remain the property of their respective rights holders. See the [third-party notices](THIRD_PARTY_NOTICES.md) for components and fonts.

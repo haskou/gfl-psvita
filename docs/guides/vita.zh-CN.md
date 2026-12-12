@@ -1,0 +1,90 @@
+# 构建、数据与诊断
+
+**简体中文** | [English](vita.en.md) · [返回首页](../../README.md)
+
+## 1. 安装与数据布局
+
+当前独立构建的安装 ID 是 `GFLVN0002`，版本 `00.15`。VPK 只包含运行器、字体、许可和 LiveArea。安装后，把本地生成的四个必需数据文件放进数据目录：
+
+```text
+ux0:data/GirlsFrontline/
+├── manifest.json      # 语言、素材 ID 与路径
+├── chapters.json      # 分类、章节、故事、分段
+├── pack_index.json    # 包内文件偏移和长度
+├── data.gfpak         # 场景、图片和音频；直接读取，不解包
+├── progress.json     # 自动生成：已读和已开始状态
+├── title.jpg         # 可选：960×544 JPEG
+└── startup/          # 可选
+    ├── splash.png    # 960×544 PNG；淡入 3 秒、停留 4 秒、淡出 3 秒
+    ├── op.gfop       # 启动视频帧；触摸前屏或按 ○ 跳过
+    ├── op.ogg        # OP 音轨
+    └── title.ogg     # 菜单循环 BGM；进入剧情时停止
+```
+
+从已使用 `GirlsFrontline` 路径的 `GFLVN0002` 版本升级，只需覆盖安装 VPK。若旧测试版的数据仍在 `ux0:data/GFLVN0002/`，先备份；仅在目标目录不存在时将旧数据目录整体改名，保留 `progress.json`。如果两边都存在，先比对备份，不要直接覆盖。不要修改 `ux0:app/GFLVN0002/` 或原版 `GFLVN0001` 安装。
+
+## 2. 重建运行器
+
+从仓库根目录执行。Vita 构建在 Linux / WSL 上使用 VitaSDK、CMake、Git 和 SDL 依赖。设置 `VITASDK` 为本机实际的 SDK 目录：
+
+```sh
+export VITASDK=/opt/vitasdk
+sh tools/vita/build_sdl_bc.sh research/SDL build/sdl-bc
+sh tools/vita/build_vita_test.sh build/vita-test build/sdl-bc/libSDL2.a
+```
+
+SDL 源目录必须位于 `release-2.32.8` 的 `98d1f3a45aae568ccd6ed5fec179330f47d4d356`。脚本从该提交导出源码，在临时目录应用 [BC 补丁](../../runtime/patches/sdl-2.32.8-vita-bc.patch)，不会改动 SDL 源检出或系统 SDK。产物为 `build/vita-test/GFLVN0002-test.vpk`。可将自定义 `sce_sys` 目录作为第三个参数；脚本只复制美术和模板，`param.sfo` 由脚本重新生成。
+
+桌面需要 SDL2、SDL2_image、SDL2_mixer 和 SDL2_ttf 的开发包。可读松散资源或本地包；桌面不走 Vita 的 GXM 压缩上传路径。
+
+```sh
+cmake -S runtime -B build/desktop -DCMAKE_BUILD_TYPE=Release
+cmake --build build/desktop --parallel
+./build/desktop/gflvn build/chinese/pack
+```
+
+兼容打包入口 `tools/docker/Dockerfile.vita` 与 `tools/vita/build_vita.sh` 生成 `GFLVN0001`，把用户生成的 `assets/` 数据包嵌入 `app0:`，进度则在 `ux0:data/GFLVN0001/`。这不是当前独立版的升级流程。
+
+## 3. 从本地资源生成剧情包
+
+Python 需 3.10 或更高版本。先运行 `python -m pip install -e .`。以下以用户已有的四文件参考包为输入，所有输出留在 `build/`：
+
+```sh
+python tools/importers/import_chinese.py --source research/gf-data-ch --english research/gf-data-us \
+  --package data/GFLVN0001 --out build/chinese
+python tools/packaging/build_chinese_pack.py --reference data/GFLVN0001 \
+  --scenes build/chinese/scenes --out build/chinese/pack
+```
+
+`data/` 用于存放本地参考包，不纳入 Git；可通过参数指定其他路径。此前导入核对过 `gf-data-tools/gf-data-ch` 的 `c6c763ca71e6f8450232fbd30e26900c51d2c09b` 和 `gf-data-tools/gf-data-us` 的 `301855a36bde4c265f3ede01a9d5fa7dff128354`。`build/chinese/localization-audit.json` 记录匹配、结构差异与资源审计。此前一份导入编译了 3,582 场，93 场事件类型序列不同；这不是逐章语言或演出等价的证明。
+
+英文导入是独立流程：准备本地 `research/gf-data-us` 和可选 `research/gfStory-en`，用 `tools/importers/import_chapter.py --all` 生成场景（可能下载引用的 bundle），再用 `tools/docker/Dockerfile` 环境运行 `tools/importers/extract_assets.py`，最后执行 `tools/importers/build_chapter_tree.py`。`tools/importers/import_event_art.py` 可导入本地活动 Logo 与海报。各脚本用 `--help` 查看参数；完整导入可能移除生成目录中的过期场景，不要将手作数据放进该输出目录。
+
+## 4. 可选启动媒体与 BC1/BC3
+
+使用带 FFmpeg 的电脑，输入自己有权使用的 MP4（带音轨）、960×544 PNG 和 Ogg：
+
+```sh
+python tools/packaging/prepare_startup.py --video opening.mp4 --splash splash.png \
+  --title-music title.ogg --out build/startup
+```
+
+复制生成的四个文件到 Vita 的 `startup/`。GFOP 是 640×360 JPEG 逐帧索引，OP 音频独立；缺少可选文件时跳过相应环节。桌面验证不能替代 Vita 上的解码速度或音画同步实测。
+
+DXT 是可选的样本转换，不要批量删除原图。使用支持 DXT1 / DXT5 DDS 输出的 Pillow：
+
+```sh
+python tools/packaging/vita_bc.py --pack build/chinese/pack --out build/chinese/bc-pack \
+  bg_8 bg_27 spr_npc-helian_0 spr_npc-kyruger_0 spr_m4a1_0 spr_m4a1_3 event_continuum_turbulence_poster
+```
+
+BC1 / BC3 纹理按 Vita swizzle 排序，保留逻辑尺寸；带补丁的 SDL2 通过 GXM 上传。未提供或无法加载的 BC 纹理仍走 PNG/JPEG。1024×1024 BC1 的纹理块是 512 KiB，RGBA8888 对应 4 MiB；因为对齐和填充，小素材的收益不一定同样大，BC 文件也可能大于原 PNG。使用 `dxt-audit.json` 查看本次转换；切换包时应同时替换索引和包文件，不混用不同构建的四个必需文件。
+
+## 5. 运行机制与排查
+
+- **列表**：SDL 渲染目标缓存可见列表，约 90 ms 的选中条过渡与底部提示画在前景。连按时不解码预览，停止移动约 150 ms 后再更新海报 / Logo。后端不支持渲染目标时退回普通绘制。
+- **剧情**：解析器产出事件，运行器按场景推进。立绘缺失会尝试同角色的别名 / 表情回退；没有舞台项的旁白不强行添加立绘。分页和绘制使用同一对白可见高度，空对白不会中断后续事件。
+- **诊断**：在 `ux0:data/GirlsFrontline/` 创建空文件 `profile-assets` 后重启可生成 `asset-timings.tsv` 和 `story-issues.tsv`。复现后备份日志再重启；常规运行可删除标记以关闭日志。DXT A/B 对照可创建空文件 `disable-bc` 后重启，比较相同场景、相同日志设置下的冷、热加载。
+- **验证**：`python tests/run.py` 运行独立测试；缺少本地语料的用例会跳过。`GFLVN_AUTO=1` 可用于桌面场景冒烟测试。桌面构建、VPK 包结构、模拟器和 Vita 真机结果须分别记录。
+
+[截图](../../README.md#项目截图) · [第三方许可与素材归属](../../THIRD_PARTY_NOTICES.md)

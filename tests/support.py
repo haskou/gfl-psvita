@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from unittest import SkipTest
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def run_module_tests(namespace: Mapping[str, object]) -> None:

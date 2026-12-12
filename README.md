@@ -1,179 +1,69 @@
-# gfl-psvita
+# 少女前线故事版 · PS Vita
 
-Unofficial Girls' Frontline story player for PlayStation Vita. The project
-converts the game's `avgtxt` story scripts into a small JSON event stream and
-replays it with a native-resolution (960×544) SDL2 runtime.
+**简体中文** | [English](README.en.md)
 
-The Vita application includes hierarchical story selection, persistent
-read/progress state, backlog and auto modes, story choices, call presentation,
-scene effects, event artwork, LiveArea metadata, and direct access to a
-seekable single-file asset pack.
+一个非官方的《少女前线》剧情播放器。Python 工具把 `avgtxt` 转成可移植的场景 JSON，C++ / SDL2 运行器在 PS Vita 和桌面上播放。项目不提供原游戏、剧情资源包或开场媒体，请使用自己有权使用的数据。
 
-> [!IMPORTANT]
-> This repository does not contain the extracted story corpus, game artwork,
-> or game audio. Those files live under the ignored `assets/` directory and
-> must be obtained by the user. Generated VPKs contain that user-supplied data
-> and must not be redistributed without permission from the relevant rights
-> holders.
+## 项目截图
 
-This is a fan project. It is not affiliated with or endorsed by MICA Team,
-Sunborn, or Darkwinter.
+![主菜单：标题背景、剧情分类与底部按键提示](docs/screenshots/story-menu.jpg)
 
-## Project status
+| Vita 主屏气泡 | LiveArea 启动页 |
+| --- | --- |
+| ![Vita 主屏显示少女前线故事版气泡](docs/screenshots/home-bubble.jpg) | ![少女前线故事版 LiveArea 启动页](docs/screenshots/livearea.jpg) |
 
-The project is alpha software. The complete current English story corpus can
-be imported and packaged, and clean VPK installations boot in Vita3K. Real
-hardware validation is ongoing. Story presentation is still being compared
-against gfStory-en scene by scene; bug reports should include the category,
-chapter, story title, and exact line where a discrepancy occurs.
+| 开场画面 | 中文剧情 |
+| --- | --- |
+| ![少女前线开场画面](docs/screenshots/opening.jpg) | ![中文对白、立绘和按键提示](docs/screenshots/dialogue.jpg) |
 
-## Repository layout
+## 在 Vita 上使用
+
+1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.15`，气泡名称「少女前线故事版」）。
+2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
+3. 可选：同目录放入 960×544 的 `title.jpg`，以及 `startup/` 下的开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
+
+已使用上述数据目录的 `GFLVN0002` 安装可以直接覆盖 VPK，不用重传剧情包。另一个打包流程使用 `GFLVN0001`，不要混用它的安装目录和存档。
+
+## 操作
+
+| 页面 | PS Vita |
+|---|---|
+| 主菜单 / 列表 | 方向键选择，× 确认，○ 返回上一级（主菜单无上一级），□ 切换当前可标记条目的已读状态 |
+| 剧情 | × 继续，□ 回顾，△ 自动，○ 隐藏 / 恢复界面，START 返回菜单 |
+| 剧情选项 | 方向键选择，× 确认，START 返回菜单 |
+| 回顾 / 剧本 | 方向键滚动，○ 关闭；点剧情工具栏可打开剧本 |
+| OP | 触摸前屏或按 ○ 跳过；静态开场图不可跳过 |
+
+底部只显示当前页面可用的按键；剧情界面隐藏时提示也一起隐藏。桌面可用方向键、Enter / X、Esc、S（已读）、L（回顾）和 A（自动）。
+
+## 构建与开发
+
+- [技术手册](docs/guides/vita.zh-CN.md)：Vita / 桌面构建、本地导入、启动媒体、DXT 和故障排查。
+- 在根目录执行 `python -m pip install -e .` 和 `python tests/run.py`。需要本地语料的检查在缺少依赖时标为 `SKIP`，不代表完成了全语料或真机验证。
+
+## 仓库目录
 
 ```text
-src/gflvn/           Python avgtxt parser, asset resolver, and IR exporter
-runtime/             Shared C++/SDL2 desktop and Vita player
-runtime/sce_sys/     Vita icon and LiveArea resources
-tools/               Import, extraction, chapter, packaging, and build tools
-docker/              Reproducible extraction and VitaSDK environments
-tests/               Test support and golden data
-test_*.py            Unit and local-corpus acceptance tests
-assets/              Generated scenes/media; ignored by Git
-research/            Local upstream data/reference clones; ignored by Git
+runtime/                  C++ / SDL2 运行器、字体、LiveArea 与补丁
+src/gflvn/                Python 剧情解析和场景转换
+tools/
+├── importers/            剧情、素材、活动图与章节树导入
+├── packaging/            数据包、开场媒体与 BC 纹理转换
+├── vita/                 VitaSDK、SDL2 BC 和 VPK 构建
+└── docker/               素材工具与 Vita 构建的容器环境
+tests/
+├── unit/                 Python 单元测试
+├── runtime/              运行器、输入和打包约定检查
+├── corpus/               需要本地语料的完整性检查
+└── golden/               测试参考数据
+docs/
+├── guides/               当前中英文技术手册
+├── screenshots/          本页使用的截图文件
+└── history/              历史开发计划
+data/                     本地参考包（不纳入 Git）
+assets/                   导入生成的资源（不纳入 Git）
+research/                 本地上游数据和工具源码（不纳入 Git）
+build/                    构建产物和验证日志（不纳入 Git）
 ```
 
-## Requirements
-
-- Python 3.10 or newer
-- Docker, for Unity asset extraction and Vita cross-compilation
-- A legal source of the Girls' Frontline client data
-- For a full English import, local clones at:
-
-```sh
-git clone https://github.com/gf-data-tools/gf-data-us.git research/gf-data-us
-git clone https://github.com/shiropantsu/gfStory-en.git research/gfStory-en
-```
-
-The importer also supports the older
-[`Dimbreath/GirlsFrontlineData`](https://github.com/Dimbreath/GirlsFrontlineData)
-layout as a fallback.
-
-Install the local Python package with:
-
-```sh
-python3 -m pip install -e .
-```
-
-## Importing the story corpus
-
-Build the extraction environment once:
-
-```sh
-docker build -t gflvn-tools docker/
-```
-
-Import all supported scripts and download their referenced bundles:
-
-```sh
-python3 tools/import_chapter.py --all
-docker run --rm -v "$PWD:/work" -w /work gflvn-tools \
-  python3 tools/extract_assets.py
-python3 tools/build_chapter_tree.py
-```
-
-The pipeline writes generated content to `assets/`. Re-running it is
-incremental: existing images/audio are reused, and obsolete scene JSON files
-are removed during a complete import.
-
-Useful partial commands:
-
-```sh
-python3 tools/import_chapter.py '-1-*'       # one filename family
-python3 tools/import_chapter.py --manifest   # rebuild current manifest scenes
-python3 tools/fetch_bundles.py --region us --find avgpicprefabs
-```
-
-Event logos and posters can optionally be prepared from a local directory of
-`<event>/logo.*` and `<event>/poster.*` pairs:
-
-```sh
-python3 -m pip install Pillow
-python3 tools/import_event_art.py /path/to/event-art
-python3 tools/build_chapter_tree.py
-```
-
-## Building
-
-### PlayStation Vita
-
-Build the VitaSDK image, then generate the VPK:
-
-```sh
-docker build -t gflvn-build-vita -f docker/Dockerfile.vita docker/
-docker run --rm -v "$PWD:/src" gflvn-build-vita /src/tools/build_vita.sh
-```
-
-The result is `build/gflvn.vpk` with title ID `GFLVN0001`. The VPK contains
-only a handful of installation entries: scenes, PNGs, and OGGs are stored in
-one seekable `data.gfpak`, avoiding thousands of slow small-file writes in
-VitaShell. The pack is read directly at runtime and is not unpacked again on
-first launch.
-
-### Desktop
-
-Install the SDL2, SDL2_image, SDL2_mixer, and SDL2_ttf development packages,
-then run:
-
-```sh
-cmake -S runtime -B build/desktop -DCMAKE_BUILD_TYPE=Release
-cmake --build build/desktop --parallel
-./build/desktop/gflvn assets
-```
-
-Set `GFLVN_AUTO=1` for an automated smoke run.
-
-## Controls
-
-| Action | Desktop | PS Vita |
-|---|---|---|
-| Advance / confirm | click, Space, Enter, or X | Cross or tap |
-| Hide / show story UI | — | Circle |
-| Back to menu | Escape | Start during a story; Circle in menus |
-| Open history | L | Square or Select |
-| Toggle auto mode | A | Triangle |
-| Mark chapter read/unread | Z | Square |
-| Navigate | arrow keys | D-pad |
-| Fast menu navigation | hold arrow key | hold D-pad |
-
-The on-screen footer shows context-specific controls in chapter selection.
-
-## Tests
-
-Run every test that is available in the current checkout:
-
-```sh
-python3 tools/run_tests.py
-```
-
-Pure parser/runtime metadata tests run in a fresh clone. Corpus acceptance
-tests report `SKIP` until their ignored `research/` or `assets/` prerequisites
-exist. With a complete local import they additionally verify all 3,582 scenes,
-chapter reachability, asset resolution, Vita-sized sprites, and pack inputs.
-
-The GitHub Actions workflow runs the clean-checkout Python suite and compiles
-the desktop runtime on every push and pull request.
-
-## Data and implementation references
-
-- [`gf-data-tools/gf-data-us`](https://github.com/gf-data-tools/gf-data-us):
-  current English text and resource metadata.
-- [`Dimbreath/GirlsFrontlineData`](https://github.com/Dimbreath/GirlsFrontlineData):
-  legacy text mirror supported by the importer.
-- [`shiropantsu/gfStory-en`](https://github.com/shiropantsu/gfStory-en):
-  presentation and chapter-structure reference. It is consumed only from a
-  user-provided local clone and is not vendored here.
-
-## Licensing
-
-Original source code is available under the [MIT License](LICENSE).
-Third-party components, fonts, game materials, names, and trademarks retain
-their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+项目原始代码采用 [MIT](LICENSE)。游戏素材、截图中呈现的内容、名称和商标仍归各自权利人所有；第三方组件与字体见[许可说明](THIRD_PARTY_NOTICES.md)。

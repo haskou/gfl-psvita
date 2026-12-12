@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-一个非官方的《少女前线》剧情播放器。Python 工具把 `avgtxt` 转成可移植的场景 JSON，C++ / SDL2 运行器在 PS Vita 和桌面上播放。项目不提供原游戏、剧情资源包或开场媒体，请使用自己有权使用的数据。
+本项目是 [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita) 的重构版本，一款非官方的《少女前线》剧情播放器。Python 工具把 `avgtxt` 转成可移植的场景 JSON，C++ / SDL2 运行器在 PS Vita 和桌面上播放。项目不提供原游戏或剧情资源包，请使用自己有权使用的数据。
 
 ## 项目截图
 
@@ -20,9 +20,11 @@
 
 1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.15`，气泡名称「少女前线故事版」）。
 2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
-3. 可选：同目录放入 960×544 的 `title.jpg`，以及 `startup/` 下的开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
+3. 可选：同目录放入 960×544 的 `title.jpg`，并将仓库里的 [`data/startup/`](data/startup/) 复制为 `ux0:data/GirlsFrontline/startup/`，启用开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
 
 已使用上述数据目录的 `GFLVN0002` 安装可以直接覆盖 VPK，不用重传剧情包。另一个打包流程使用 `GFLVN0001`，不要混用它的安装目录和存档。
+
+本地参考包 `data/GFLVN0001/` 来自上游项目 [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita)，仅用于本地构建与数据导入。本仓库不上传或分发该参考包，也不随新版 VPK 打包。
 
 ## 操作
 
@@ -60,7 +62,7 @@ docs/
 ├── guides/               当前中英文技术手册
 ├── screenshots/          本页使用的截图文件
 └── history/              历史开发计划
-data/                     本地参考包（不纳入 Git）
+data/                     开场媒体备份；GFLVN0001 本地参考包不纳入 Git
 assets/                   导入生成的资源（不纳入 Git）
 research/                 本地上游数据和工具源码（不纳入 Git）
 build/                    构建产物和验证日志（不纳入 Git）

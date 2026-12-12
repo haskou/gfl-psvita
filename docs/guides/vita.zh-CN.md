@@ -47,6 +47,8 @@ cmake --build build/desktop --parallel
 
 ## 3. 从本地资源生成剧情包
 
+本地参考包 `data/GFLVN0001/` 来自上游项目 [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita)，仅用于本地构建与数据导入。本仓库不上传或分发该参考包，也不随新版 VPK 打包。
+
 Python 需 3.10 或更高版本。先运行 `python -m pip install -e .`。以下以用户已有的四文件参考包为输入，所有输出留在 `build/`：
 
 ```sh
@@ -56,13 +58,13 @@ python tools/packaging/build_chinese_pack.py --reference data/GFLVN0001 \
   --scenes build/chinese/scenes --out build/chinese/pack
 ```
 
-`data/` 用于存放本地参考包，不纳入 Git；可通过参数指定其他路径。此前导入核对过 `gf-data-tools/gf-data-ch` 的 `c6c763ca71e6f8450232fbd30e26900c51d2c09b` 和 `gf-data-tools/gf-data-us` 的 `301855a36bde4c265f3ede01a9d5fa7dff128354`。`build/chinese/localization-audit.json` 记录匹配、结构差异与资源审计。此前一份导入编译了 3,582 场，93 场事件类型序列不同；这不是逐章语言或演出等价的证明。
+仅本地参考包 `data/GFLVN0001/` 不纳入 Git；可通过参数指定其他路径。此前导入核对过 `gf-data-tools/gf-data-ch` 的 `c6c763ca71e6f8450232fbd30e26900c51d2c09b` 和 `gf-data-tools/gf-data-us` 的 `301855a36bde4c265f3ede01a9d5fa7dff128354`。`build/chinese/localization-audit.json` 记录匹配、结构差异与资源审计。此前一份导入编译了 3,582 场，93 场事件类型序列不同；这不是逐章语言或演出等价的证明。
 
 英文导入是独立流程：准备本地 `research/gf-data-us` 和可选 `research/gfStory-en`，用 `tools/importers/import_chapter.py --all` 生成场景（可能下载引用的 bundle），再用 `tools/docker/Dockerfile` 环境运行 `tools/importers/extract_assets.py`，最后执行 `tools/importers/build_chapter_tree.py`。`tools/importers/import_event_art.py` 可导入本地活动 Logo 与海报。各脚本用 `--help` 查看参数；完整导入可能移除生成目录中的过期场景，不要将手作数据放进该输出目录。
 
 ## 4. 可选启动媒体与 BC1/BC3
 
-使用带 FFmpeg 的电脑，输入自己有权使用的 MP4（带音轨）、960×544 PNG 和 Ogg：
+可直接使用仓库中的 [`data/startup/`](../../data/startup/)。[Startup media backup](https://github.com/ATSPwang618/gfl-psvita-RE/actions/workflows/startup-backup.yml) 会在相关变更推送到 `master` 时运行，也可手动触发；产物保留 30 天。下载后解压 `startup-backup.zip`，用 `SHA256SUMS` 核对文件，再将 `startup/` 复制到 Vita 数据目录。长期备份保存在 Git 中，Actions 产物过期不影响仓库中的文件。若要制作自己的开场媒体，使用带 FFmpeg 的电脑，输入自己有权使用的 MP4（带音轨）、960×544 PNG 和 Ogg：
 
 ```sh
 python tools/packaging/prepare_startup.py --video opening.mp4 --splash splash.png \

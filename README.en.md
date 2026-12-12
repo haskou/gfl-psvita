@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-An unofficial story player for Girls’ Frontline. Python tools convert `avgtxt` into portable scene JSON, and a C++ / SDL2 runtime plays it on PS Vita and desktop. The repository does not supply the original game, a story data pack, or startup media. Use data you have the right to use.
+This project is a refactored version of [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita), an unofficial story player for Girls’ Frontline. Python tools convert `avgtxt` into portable scene JSON, and a C++ / SDL2 runtime plays it on PS Vita and desktop. The repository does not supply the original game or a story data pack. Use data you have the right to use.
 
 ## Screenshots
 
@@ -20,9 +20,11 @@ An unofficial story player for Girls’ Frontline. Python tools convert `avgtxt`
 
 1. Install `GFLVN0002-test.vpk` from a local build (version `00.15`, bubble title `少女前线故事版`).
 2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
-3. Optionally add a 960×544 `title.jpg` there, plus the splash, OP, and title music under `startup/`. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
+3. Optionally add a 960×544 `title.jpg` there and copy [`data/startup/`](data/startup/) to `ux0:data/GirlsFrontline/startup/` to enable the splash, OP, and title music. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
 
 If `GFLVN0002` already looks for data in that directory, replace the VPK without copying the story pack again. The separate `GFLVN0001` packaging workflow uses different install and save locations.
+
+The local reference package at `data/GFLVN0001/` comes from the upstream project [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita) and is used only for local builds and data import. It is not uploaded to this repository or bundled in the new VPK.
 
 ## Controls
 
@@ -60,7 +62,7 @@ docs/
 ├── guides/               Maintained Chinese and English technical guides
 ├── screenshots/          Images used on this page
 └── history/              Archived development plans
-data/                     Local reference packs (ignored by Git)
+data/                     Startup media backup; local GFLVN0001 reference pack is ignored
 assets/                   Generated assets (ignored by Git)
 research/                 Local upstream sources (ignored by Git)
 build/                    Build outputs and validation logs (ignored by Git)

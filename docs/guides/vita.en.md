@@ -47,6 +47,8 @@ The compatibility workflow in `tools/docker/Dockerfile.vita` and `tools/vita/bui
 
 ## 3. Build a story pack from local assets
 
+The local reference package at `data/GFLVN0001/` comes from the upstream project [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita) and is used only for local builds and data import. It is not uploaded to this repository or bundled in the new VPK.
+
 Use Python 3.10 or later and run `python -m pip install -e .` first. These commands read an existing local four-file reference pack and write only to `build/`:
 
 ```sh
@@ -56,13 +58,13 @@ python tools/packaging/build_chinese_pack.py --reference data/GFLVN0001 \
   --scenes build/chinese/scenes --out build/chinese/pack
 ```
 
-The local `data/` directory is ignored by Git. The input paths are configurable. The prior import used `gf-data-tools/gf-data-ch` at `c6c763ca71e6f8450232fbd30e26900c51d2c09b` and `gf-data-tools/gf-data-us` at `301855a36bde4c265f3ede01a9d5fa7dff128354`. See `build/chinese/localization-audit.json` for matching, structural differences, and asset checks. One previous run compiled 3,582 scenes with differences in the event-type sequence of 93 scenes; that does not establish full textual or presentation equivalence.
+The local reference package `data/GFLVN0001/` is ignored by Git. The input paths are configurable. The prior import used `gf-data-tools/gf-data-ch` at `c6c763ca71e6f8450232fbd30e26900c51d2c09b` and `gf-data-tools/gf-data-us` at `301855a36bde4c265f3ede01a9d5fa7dff128354`. See `build/chinese/localization-audit.json` for matching, structural differences, and asset checks. One previous run compiled 3,582 scenes with differences in the event-type sequence of 93 scenes; that does not establish full textual or presentation equivalence.
 
 For English, prepare local copies of `research/gf-data-us` and optionally `research/gfStory-en`. Run `tools/importers/import_chapter.py --all` (it may download referenced bundles), then `tools/importers/extract_assets.py` in the environment from `tools/docker/Dockerfile`, followed by `tools/importers/build_chapter_tree.py`. `tools/importers/import_event_art.py` imports local event logos and posters. See `--help` for each script. A full import can remove obsolete generated scenes; do not store hand-authored data in its output directory.
 
 ## 4. Optional startup media and BC1/BC3
 
-On a computer with FFmpeg, supply an MP4 with audio, a 960×544 PNG, and an Ogg track you have the right to use:
+Use the media from [`data/startup/`](../../data/startup/). The [Startup media backup workflow](https://github.com/ATSPwang618/gfl-psvita-RE/actions/workflows/startup-backup.yml) runs when relevant changes are pushed to `master` and can also run manually. Artifacts are retained for 30 days. Extract `startup-backup.zip`, verify the files against `SHA256SUMS`, then copy `startup/` to the Vita data directory. Git retains the media independently of artifact expiration. To prepare your own media, supply FFmpeg with an MP4 with audio, a 960×544 PNG, and an Ogg track you have the right to use:
 
 ```sh
 python tools/packaging/prepare_startup.py --video opening.mp4 --splash splash.png \

@@ -21,7 +21,7 @@ tmp/
 docs/investigation.md
 
 # Local Vita reference packages; never commit game data or saves.
-/data/
+/data/GFLVN0001/
 /reaalease/
 
 # User-supplied originals. The documentation uses resized captures instead.

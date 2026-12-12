@@ -1,6 +1,8 @@
 """Checks for the startup asset contract and Vita package identity."""
 import io
 import struct
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tests.support import ROOT
 
@@ -21,6 +23,24 @@ def test_frame_index_has_absolute_offsets_and_length():
     assert struct.unpack_from("<4sIII", data) == (b"GFOP", 24, 1, 2)
     assert struct.unpack_from("<3I", data, 16) == (28, 31, 36)
     assert data[28:] == b"abc12345"
+
+
+def test_backup_accepts_frame_index_and_rejects_a_truncated_video():
+    from tools.packaging.backup_startup import validate_op
+    from tools.packaging.prepare_startup import write_video
+
+    with TemporaryDirectory() as temp:
+        op = Path(temp) / "op.gfop"
+        with op.open("wb") as stream:
+            write_video(stream, [b"\xff\xd8frame\xff\xd9"], 24, 1)
+        assert validate_op(op) == 1
+        op.write_bytes(op.read_bytes()[:-1])
+        try:
+            validate_op(op)
+        except ValueError as exc:
+            assert "offset" in str(exc)
+        else:
+            raise AssertionError("accepted an OP with a truncated frame")
 
 
 def test_test_package_keeps_save_identity_and_uses_the_requested_title():

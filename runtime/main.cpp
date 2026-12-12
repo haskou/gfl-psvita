@@ -5,6 +5,7 @@
 #include <SDL_mixer.h>
 #include <SDL_ttf.h>
 
+#include "data_pack_check.h"
 #include "menu_motion.h"
 #include "startup_video.h"
 
@@ -140,8 +141,8 @@ struct Sprite {
 
 class Player {
 public:
-    Player(const std::string& rootDir) : root(rootDir) {
-        manifest = loadJson(manifestPath());
+    explicit Player(const std::string& rootDir, json verifiedManifest = nullptr) : root(rootDir) {
+        manifest = verifiedManifest.is_null() ? loadJson(manifestPath()) : std::move(verifiedManifest);
         chinese = manifest.value("language", "en-US") == "zh-CN";
         fontPath = findFont();
         cjkFontPath = findCjkFont();
@@ -173,7 +174,7 @@ public:
     bool chinese = false;
     const char* tr(const char* en, const char* zh) const { return chinese ? zh : en; }
     ~Player() { finishPrefetch(); stopMusic(); if (titleArt.tex) SDL_DestroyTexture(titleArt.tex); }
-    void setup();
+    void setup(json verifiedIndex = nullptr);
     bool playStartup();
     bool isAuto() const { return autoAdvance; }
     std::vector<std::string> sceneFileNames() const {
@@ -281,12 +282,13 @@ private:
     std::string progressPath;
     std::string currentSceneId;
 
-    void loadPackIndex() {
+    void loadPackIndex(json index) {
         packPath = root + "/data.gfpak";
-        std::ifstream file(root + "/pack_index.json");
-        if (!file) return;  // loose desktop assets remain supported
-        json index;
-        file >> index;
+        if (index.is_null()) {
+            std::ifstream file(root + "/pack_index.json");
+            if (!file) return;  // loose desktop assets remain supported
+            file >> index;
+        }
         for (auto& [name, value] : index["files"].items()) {
             packEntries[name] = {value[0].get<uint64_t>(), value[1].get<uint64_t>()};
         }
@@ -1740,7 +1742,7 @@ void Player::toggleRead(const std::vector<std::string>& scenes) {
     saveProgress();
 }
 
-void Player::setup() {
+void Player::setup(json verifiedIndex) {
 #ifdef GFLVN_VITA
     // The rear panel has no function in this VN. Disable it at the SDL Vita
     // backend before touch initialization, and prevent one front tap from
@@ -1775,7 +1777,7 @@ void Player::setup() {
     // app0: file access is reliable after SDL and the Vita modules are fully
     // initialized. The bootstrap manifest/fonts stay loose; story and media
     // are loaded through the seekable pack from here onwards.
-    loadPackIndex();
+    loadPackIndex(std::move(verifiedIndex));
     autoAdvance = SDL_getenv("GFLVN_AUTO") != nullptr;
     profileAssets = SDL_getenv("GFLVN_PROFILE_ASSETS") != nullptr;
 #ifdef GFLVN_VITA
@@ -2659,6 +2661,61 @@ static std::vector<std::string> sceneIds(const json& node) {
     return out;
 }
 
+static void showDataPackWarning() {
+#ifdef GFLVN_VITA
+    SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    const char* art = "app0:/ui/data-pack-required.png";
+#else
+    const char* art = "runtime/ui/data-pack-required.png";
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+        std::cerr << "cannot initialize data warning: " << SDL_GetError() << "\n";
+        return;
+    }
+    {
+        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+            SDL_CreateWindow("Girls' Frontline", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                             SCREEN_W, SCREEN_H, 0), SDL_DestroyWindow);
+        std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
+            window ? SDL_CreateRenderer(window.get(), -1, 0) : nullptr, SDL_DestroyRenderer);
+        std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> image(
+            renderer ? IMG_LoadTexture(renderer.get(), art) : nullptr, SDL_DestroyTexture);
+        if (image) {
+            std::unique_ptr<SDL_GameController, decltype(&SDL_GameControllerClose)> pad(
+                SDL_GameControllerOpen(0), SDL_GameControllerClose);
+            const auto draw = [&] {
+                SDL_RenderCopy(renderer.get(), image.get(), nullptr, nullptr);
+                SDL_RenderPresent(renderer.get());
+            };
+            draw();
+#ifndef GFLVN_VITA
+            // Offscreen desktop smoke test of the actual warning renderer.
+            if (const char* shot = SDL_getenv("GFLVN_SHOT_DATA_WARNING")) {
+                auto* surface = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_RGBA32);
+                if (surface) {
+                    if (SDL_RenderReadPixels(renderer.get(), nullptr, SDL_PIXELFORMAT_RGBA32,
+                                             surface->pixels, surface->pitch) == 0) IMG_SavePNG(surface, shot);
+                    SDL_FreeSurface(surface);
+                }
+            } else
+#endif
+            {
+                SDL_Event event;
+                while (SDL_WaitEvent(&event)) {
+                    if (event.type == SDL_QUIT ||
+                        (event.type == SDL_CONTROLLERBUTTONDOWN && event.cbutton.button == SDL_CONTROLLER_BUTTON_B) ||
+                        (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) break;
+                    if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED) draw();
+                }
+            }
+        } else {
+            std::cerr << "cannot display data warning: " << SDL_GetError() << "\n";
+        }
+    }
+    SDL_Quit();
+}
+
 int main(int argc, char** argv) {
 #ifdef GFLVN_VITA
     // Vita launches without argv; data lives in the vpk
@@ -2666,18 +2723,29 @@ int main(int argc, char** argv) {
     (void)argv;
 #ifdef GFLVN_VITA_TEST_APP
     std::string root = vitaData;
-    if (!std::ifstream(root + "/manifest.json") || !std::ifstream(root + "/chapters.json") ||
-        !std::ifstream(root + "/pack_index.json") || !std::ifstream(root + "/data.gfpak", std::ios::binary)) {
-        std::cerr << "Copy manifest.json, chapters.json, pack_index.json and data.gfpak to " << root << "\n";
-        return 1;
-    }
 #else
     std::string root = "app0:";
 #endif
 #else
     std::string root = argc > 1 ? argv[1] : "assets";
 #endif
-    Player p(root);
+    StartupData startupData;
+#if defined(GFLVN_VITA_TEST_APP)
+    const bool checkData = true;
+#elif !defined(GFLVN_VITA)
+    const bool checkData = SDL_getenv("GFLVN_CHECK_DATA") != nullptr;
+#else
+    const bool checkData = false;
+#endif
+    if (checkData) {
+        const auto issue = validateDataPack(root, startupData);
+        if (!issue.empty()) {
+            std::cerr << "Data pack rejected (" << root << "): " << issue << "\n";
+            showDataPackWarning();
+            return 1;
+        }
+    }
+    Player p(root, std::move(startupData.manifest));
 
     // discover scenes: scenes/*.ir.json grouped into chapters, gfStory-en style:
     //   Chapter X-Y -> Part N (first/second). Fallback: single scene.ir.json.
@@ -2729,7 +2797,7 @@ int main(int argc, char** argv) {
         chapters.push_back({ "scene", { "scene.ir.json" }, { "scene" } });
     }
 
-    p.setup();
+    p.setup(std::move(startupData.index));
     if (p.isAuto()) {  // smoke test: play every scene once, no menu
         const char* requested = SDL_getenv("GFLVN_SCENE");
         for (const auto& c : chapters)
@@ -2749,8 +2817,8 @@ int main(int argc, char** argv) {
     // Use gfStory-en's curated Category > Chapter > Story > Part tree when
     // available.  The filename-derived list below remains a development
     // fallback for single-scene imports.
-    json chapterTree;
-    {
+    json chapterTree = std::move(startupData.chapters);
+    if (chapterTree.is_null()) {
         const std::string candidates[] = { root + "/chapters.json", "assets/chapters.json",
                                             "chapters.json", "app0:/chapters.json" };
         for (const auto& candidate : candidates) {

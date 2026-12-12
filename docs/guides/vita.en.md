@@ -4,7 +4,7 @@
 
 ## 1. Installation and data layout
 
-The standalone build uses install ID `GFLVN0002` and version `00.15`. The VPK contains only the runtime, fonts, notices, and LiveArea files. After installation, put the four required files from your locally generated pack in the data directory:
+The standalone build uses install ID `GFLVN0002` and version `00.16`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
 
 ```text
 ux0:data/GirlsFrontline/
@@ -22,6 +22,8 @@ ux0:data/GirlsFrontline/
 ```
 
 If `GFLVN0002` already uses `GirlsFrontline`, replace the VPK without recopying the pack. If a previous test installation still uses `ux0:data/GFLVN0002/`, back it up and rename the whole directory only if the destination does not exist; keep `progress.json`. If both directories exist, compare backups instead of overwriting either. Do not modify `ux0:app/GFLVN0002/` or the original `GFLVN0001` installation.
+
+At launch, the runtime checks JSON metadata, pack size, index ranges, and chapter references. Failures show a bilingual notice bundled in the VPK before startup media plays. The check does not read the entire `data.gfpak` and cannot detect all asset corruption.
 
 ## 2. Build the runtime
 

@@ -15,6 +15,19 @@ def test_vita_data_folder_is_independent_of_the_install_title_id():
     assert 'const std::string saveDir = vitaData;' in source
 
 
+def test_data_check_runs_before_player_and_packages_the_bilingual_screen():
+    source = (ROOT / "runtime/main.cpp").read_text(encoding="utf-8")
+    main = source.split("int main(int argc", 1)[1]
+    assert main.index("validateDataPack(root, startupData)") < main.index("Player p(root")
+    assert main.index("showDataPackWarning(") < main.index("Player p(root")
+    assert 'app0:/ui/data-pack-required.png' in source
+    script = (ROOT / "tools/vita/build_vita_test.sh").read_text(encoding="utf-8")
+    assert '"$ROOT/runtime/ui/data-pack-required.png=ui/data-pack-required.png"' in script
+    art = (ROOT / "runtime/ui/data-pack-required.png").read_bytes()
+    assert art[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack_from(">II", art, 16) == (960, 544)
+
+
 def test_frame_index_has_absolute_offsets_and_length():
     from tools.packaging.prepare_startup import write_video
     stream = io.BytesIO()

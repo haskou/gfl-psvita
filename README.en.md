@@ -18,7 +18,7 @@ This project is a refactored version of [haskou/gfl-psvita](https://github.com/h
 
 ## Run on Vita
 
-1. Install `GFLVN0002-test.vpk` from a local build (version `00.16`, bubble title `少女前线故事版`).
+1. Install `GFLVN0002-test.vpk` from a local build (version `00.17`, bubble title `少女前线故事版`).
 2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
 3. Optionally add a 960×544 `title.jpg` there and copy [`data/startup/`](data/startup/) to `ux0:data/GirlsFrontline/startup/` to enable the splash, OP, and title music. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
 
@@ -37,6 +37,8 @@ The local reference package at `data/GFLVN0001/` comes from the upstream project
 | Story choices | D-pad to select, × to confirm, START to return to the menu |
 | History / script | D-pad to scroll, ○ to close; tap the story toolbar to open the script |
 | OP | Tap the front screen or press ○ to skip; the opening still is not skippable |
+
+Confirming a story shows a gray “Loading story…” screen until the first story frame is ready.
 
 The footer shows the controls available on the current screen and hides with the story UI. On desktop, use the arrow keys, Enter / X, Esc, S (read state), L (history), and A (auto).
 

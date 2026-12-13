@@ -29,6 +29,20 @@ def test_choice_advances_sprite_entrance_without_input():
     assert "drawAll(sayPage, sayEv)" in choice
 
 
+def test_scene_loading_is_presented_before_io_and_skipped_for_auto_runs():
+    load = SOURCE.split("bool loadScene(", 1)[1].split("bool chinese", 1)[0]
+    assert load.index("if (!autoAdvance) drawSceneLoading();") < load.index("scene = loadJson(path);")
+    assert load.index("drawSceneLoading();") < load.index("prepareDialogue();")
+    draw = SOURCE.split("void Player::drawSceneLoading()", 1)[1].split("void Player::drawAll(", 1)[0]
+    assert "SDL_RenderClear(ren)" in draw
+    assert 'tr("Loading story…", u8"正在加载剧情…")' in draw
+    assert "SDL_RenderPresent(ren)" in draw
+    assert "SDL_Delay" not in draw
+    assert "IMG_Load" not in draw
+    menu = SOURCE.split("int Player::pickScene(", 1)[1].split("static std::pair<int, int>", 1)[0]
+    assert "drawSceneLoading" not in menu
+
+
 if __name__ == "__main__":
     from tests.support import run_module_tests
     run_module_tests(globals())

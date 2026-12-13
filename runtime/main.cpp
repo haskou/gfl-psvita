@@ -149,6 +149,7 @@ public:
     }
 
     bool loadScene(const std::string& path) {
+        if (!autoAdvance) drawSceneLoading();
         scene = loadJson(path);
         currentSceneId = scene.value("id", "");
         reportedSprites.clear();
@@ -434,6 +435,7 @@ private:
     struct ButtonHint { HintButton button; const char* label; };
     void drawButtonHints(std::initializer_list<ButtonHint> hints, int x = 22);
     void captureShot();
+    void drawSceneLoading();
     void drawDialog(const std::string& name, const std::string& text, int visibleChars, bool animating);
     void drawText(const std::string& text, TTF_Font* face, SDL_Color color, int x, int y);
     void drawTextPrefix(const std::string& text, int visible, TTF_Font* face,
@@ -883,6 +885,20 @@ void Player::playMusic(const std::string& id) {
         Mix_PlayMusic(curMusic, -1);
     }
     else std::cerr << "WARN: music " << path << ": " << Mix_GetError() << "\n";
+}
+
+void Player::drawSceneLoading() {
+    // Present on the main thread before the synchronous scene preparation.
+    // The next story (or menu) frame replaces this screen without a timer.
+    SDL_SetRenderDrawColor(ren, 51, 53, 56, 255);
+    SDL_RenderClear(ren);
+    if (const Tex* label = getTextTexture(tr("Loading story…", u8"正在加载剧情…"),
+                                          nameFont, SDL_Color{245, 245, 245, 255})) {
+        const SDL_Rect dst{(SCREEN_W - label->w) / 2, (SCREEN_H - label->h) / 2,
+                           label->w, label->h};
+        SDL_RenderCopy(ren, label->tex, nullptr, &dst);
+    }
+    SDL_RenderPresent(ren);
 }
 
 void Player::drawAll(int sayPage, const json* sayEv) {

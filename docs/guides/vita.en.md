@@ -4,7 +4,7 @@
 
 ## 1. Installation and data layout
 
-The standalone build uses install ID `GFLVN0002` and version `00.16`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
+The standalone build uses install ID `GFLVN0002` and version `00.17`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
 
 ```text
 ux0:data/GirlsFrontline/
@@ -87,7 +87,7 @@ BC1 / BC3 blocks use Vita swizzle order and retain logical dimensions. Patched S
 ## 5. Runtime behavior and troubleshooting
 
 - **Lists:** An SDL render target caches the visible list. The roughly 90 ms selection transition and button hints are drawn in the foreground. Posters and logos refresh about 150 ms after navigation stops, not on each repeat. Ordinary drawing is the fallback if render targets are unavailable.
-- **Stories:** The parser emits events for the player. Missing sprites can fall back to an alias or another expression for the same character; narrator lines without stage entries do not force sprites onto the stage. Dialogue pagination uses the drawing viewport, and empty dialogue does not stop later events.
+- **Stories:** After a story is confirmed, the runtime presents a gray loading screen before reading and preparing the script. The first scene frame replaces it without a fixed delay. The parser emits events for the player. Missing sprites can fall back to an alias or another expression for the same character; narrator lines without stage entries do not force sprites onto the stage. Dialogue pagination uses the drawing viewport, and empty dialogue does not stop later events.
 - **Diagnostics:** Create an empty `profile-assets` file in `ux0:data/GirlsFrontline/` and restart to collect `asset-timings.tsv` and `story-issues.tsv`. Copy logs before restarting and remove the marker when done. To compare DXT with the original images, create an empty `disable-bc` marker and restart. Use the same scene and logging settings for cold and warm loads.
 - **Verification:** `python tests/run.py` runs the standalone suites and skips cases missing local corpus inputs. `GFLVN_AUTO=1` enables desktop scene smoke tests. Record desktop builds, VPK structure, emulator tests, and hardware tests separately.
 

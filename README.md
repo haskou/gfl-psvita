@@ -18,7 +18,7 @@
 
 ## 在 Vita 上使用
 
-1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.16`，气泡名称「少女前线故事版」）。
+1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.17`，气泡名称「少女前线故事版」）。
 2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
 3. 可选：同目录放入 960×544 的 `title.jpg`，并将仓库里的 [`data/startup/`](data/startup/) 复制为 `ux0:data/GirlsFrontline/startup/`，启用开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
 
@@ -37,6 +37,8 @@
 | 剧情选项 | 方向键选择，× 确认，START 返回菜单 |
 | 回顾 / 剧本 | 方向键滚动，○ 关闭；点剧情工具栏可打开剧本 |
 | OP | 触摸前屏或按 ○ 跳过；静态开场图不可跳过 |
+
+确认进入剧情后，会短暂显示灰底「正在加载剧情…」，直到首个剧情画面就绪。
 
 底部只显示当前页面可用的按键；剧情界面隐藏时提示也一起隐藏。桌面可用方向键、Enter / X、Esc、S（已读）、L（回顾）和 A（自动）。
 

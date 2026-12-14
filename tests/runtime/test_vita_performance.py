@@ -41,6 +41,20 @@ def test_typewriter_uses_the_same_cached_texture_as_full_text():
     assert "SDL_DestroyTexture" not in helpers
 
 
+def test_vita_clocks_are_requested_once_at_boot_not_during_frames():
+    assert '#include <psp2/power.h>' in SOURCE
+    clocks = SOURCE.split("static void configureVitaClocks()", 1)[1].split("static const int SCREEN_W", 1)[0]
+    for device, mhz in (("Arm",444), ("Gpu",222), ("Bus",222), ("GpuXbar",111)):
+        call = f"scePowerSet{device}ClockFrequency({mhz})"
+        assert SOURCE.count(call) == 1
+        assert call in clocks
+    main = SOURCE.split("int main(int argc",1)[1]
+    assert main.count("configureVitaClocks();") == 1
+    assert main.index("configureVitaClocks();") < main.index("validateDataPack(")
+    assert SOURCE.count("configureVitaClocks();") == 1
+    assert "scePowerSet" not in SOURCE.split("int Player::run()",1)[1].split("static void showDataPackWarning",1)[0]
+
+
 if __name__ == "__main__":
     from tests.support import run_module_tests
 

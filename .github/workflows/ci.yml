@@ -39,3 +39,6 @@ jobs:
           -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build/desktop --parallel 2
+
+      - name: Test bounded console queue
+        run: ctest --test-dir build/desktop --output-on-failure

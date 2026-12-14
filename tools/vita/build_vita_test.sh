@@ -30,8 +30,10 @@ cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/runtime/OFL.txt" "$ROOT
 if [ -f "$(dirname -- "$BC")/SDL-LICENSE.txt" ]; then
     cp "$(dirname -- "$BC")/SDL-LICENSE.txt" "$WORK/licenses/"
 fi
-vita-mksfoex -s TITLE_ID=GFLVN0002 -s APP_VER=00.17 -s STITLE="少女前线故事版" "少女前线故事版" "$WORK/param.sfo"
+vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0002 -s APP_VER=00.19 -s STITLE="少女前线故事版" "少女前线故事版" "$WORK/param.sfo"
 vita-pack-vpk -s "$WORK/param.sfo" -b "$WORK/build/gflvn.self" "$OUT/GFLVN0002-test.vpk" \
     -a "$ROOT/runtime/ui/data-pack-required.png=ui/data-pack-required.png" \
     -a "$ROOT/runtime/fonts=fonts" -a "$WORK/sce_sys=sce_sys" -a "$WORK/licenses=licenses"
 cp "$WORK/build/gflvn.self" "$OUT/eboot.bin"
+# Retain the linked ELF for auditing heap globals and imported console symbols.
+cp "$WORK/build/gflvn" "$OUT/gflvn.elf"

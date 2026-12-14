@@ -5,12 +5,14 @@
 #include <SDL_mixer.h>
 #include <SDL_ttf.h>
 
+#include "runtime_log.h"
 #include "data_pack_check.h"
 #include "menu_motion.h"
 #include "startup_video.h"
 
 #ifdef GFLVN_VITA
 #include <psp2/io/stat.h>
+#include <psp2/power.h>
 #endif
 
 #include <nlohmann/json.hpp>
@@ -46,6 +48,22 @@ static constexpr const char* vitaData = "ux0:data/GFLVN0001";
 #endif
 #endif
 
+#ifdef GFLVN_VITA
+static void configureVitaClocks() {
+    // Set boot defaults once. Do not fight PSVshell profiles or reapply on resume.
+    const int arm = scePowerSetArmClockFrequency(444);
+    const int gpu = scePowerSetGpuClockFrequency(222);
+    const int bus = scePowerSetBusClockFrequency(222);
+    const int xbar = scePowerSetGpuXbarClockFrequency(111);
+    gflvnlog::Line("INFO") << "Vita clock requests: ARM=444 GPU=222 BUS=222 XBAR=111 MHz"
+              << " (results " << arm << ',' << gpu << ',' << bus << ',' << xbar << ")\n";
+    gflvnlog::Line("INFO") << "Vita clock readback: ARM=" << scePowerGetArmClockFrequency()
+              << " GPU=" << scePowerGetGpuClockFrequency()
+              << " BUS=" << scePowerGetBusClockFrequency()
+              << " XBAR=" << scePowerGetGpuXbarClockFrequency() << " MHz\n";
+}
+#endif
+
 static const int SCREEN_W = 960;
 static const int SCREEN_H = 544;
 static constexpr Uint32 stageTweenMs = 200;
@@ -68,7 +86,7 @@ static bool isFrontFingerDown(const SDL_Event& event) {
 #define CHECK(cond, msg)                                          \
     do {                                                          \
         if (!(cond)) {                                            \
-            std::cerr << "FATAL: " << msg << ": " << SDL_GetError() << "\n"; \
+            gflvnlog::Line("ERROR") << "FATAL: " << msg << ": " << SDL_GetError() << "\n"; \
             exit(1);                                              \
         }                                                         \
     } while (0)
@@ -149,11 +167,18 @@ public:
     }
 
     bool loadScene(const std::string& path) {
+        sceneLoadStarted = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "scene-begin path=" << path;
         if (!autoAdvance) drawSceneLoading();
+        const auto readAt = gflvnlog::milliseconds();
         scene = loadJson(path);
+        const auto prepareAt = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "scene-read ms=" << prepareAt - readAt;
         currentSceneId = scene.value("id", "");
         reportedSprites.clear();
         prepareDialogue();
+        gflvnlog::Line("INFO") << "scene-prepare scene=" << currentSceneId
+                             << " ms=" << gflvnlog::milliseconds() - prepareAt;
         if (!autoAdvance && !currentSceneId.empty()) {
             if (startedScenes.insert(currentSceneId).second) saveProgress();
         }
@@ -169,6 +194,8 @@ public:
         history.clear(); showLog = false; showScript = false; storyUiHidden = false;
         historyScroll = scriptScroll = 0; choiceEv = nullptr;
         callSessionActive = false; callNonRemoteLines = 0; callTransitionAt = 0;
+        firstSceneFramePending = true;
+        logVitaMemory();
         return true;
     }
 
@@ -282,6 +309,8 @@ private:
     std::set<std::string> readScenes;
     std::string progressPath;
     std::string currentSceneId;
+    uint64_t sceneLoadStarted = 0;
+    bool firstSceneFramePending = false;
 
     void loadPackIndex(json index) {
         packPath = root + "/data.gfpak";
@@ -293,7 +322,7 @@ private:
         for (auto& [name, value] : index["files"].items()) {
             packEntries[name] = {value[0].get<uint64_t>(), value[1].get<uint64_t>()};
         }
-        std::cerr << "pack index: " << packEntries.size() << " files\n";
+        gflvnlog::Line("INFO") << "pack index: " << packEntries.size() << " files\n";
     }
 
     std::string packKey(const std::string& p) const {
@@ -331,15 +360,15 @@ private:
         auto packed = packEntries.find(key);
         if (packed != packEntries.end()) {
             SDL_RWops* rw = openPacked(key);
-            if (!rw) { std::cerr << "cannot open packed " << key << "\n"; exit(1); }
+            if (!rw) { gflvnlog::Line("WARN") << "cannot open packed " << key << "\n"; exit(1); }
             std::string data((size_t)packed->second.size, '\0');
             size_t got = SDL_RWread(rw, data.data(), 1, data.size());
             SDL_RWclose(rw);
-            if (got != data.size()) { std::cerr << "short read " << key << "\n"; exit(1); }
+            if (got != data.size()) { gflvnlog::Line("WARN") << "short read " << key << "\n"; exit(1); }
             return json::parse(data);
         }
         std::ifstream f(p);
-        if (!f) { std::cerr << "cannot open " << p << "\n"; exit(1); }
+        if (!f) { gflvnlog::Line("WARN") << "cannot open " << p << "\n"; exit(1); }
         json j; f >> j; return j;
     }
 
@@ -797,7 +826,7 @@ void Player::playSfx(const std::string& id) {
     } else {
         chunk = Mix_LoadWAV(path.c_str());
     }
-    if (!chunk) { std::cerr << "WARN sfx " << path << ": " << Mix_GetError() << "\n"; return; }
+    if (!chunk) { gflvnlog::Line("WARN") << "WARN sfx " << path << ": " << Mix_GetError() << "\n"; return; }
     Mix_VolumeChunk(chunk, MIX_MAX_VOLUME / 2);
     Mix_PlayChannel(-1, chunk, 0);
     liveSfx.push_back(chunk);
@@ -859,6 +888,8 @@ void Player::playMusic(const std::string& id) {
     }
     std::string path = assetPath(id);
     if (path.empty()) return;
+    const auto musicAt = gflvnlog::milliseconds();
+    gflvnlog::Line("INFO") << "music-begin id=" << id;
     stopMusic();
     if (path.rfind("@pack:", 0) == 0) {
         const std::string key = path.substr(6);
@@ -884,7 +915,9 @@ void Player::playMusic(const std::string& id) {
         Mix_VolumeMusic(MIX_MAX_VOLUME / 2); // gfStory-en uses volume = 0.5
         Mix_PlayMusic(curMusic, -1);
     }
-    else std::cerr << "WARN: music " << path << ": " << Mix_GetError() << "\n";
+    else gflvnlog::Line("WARN") << "WARN: music " << path << ": " << Mix_GetError() << "\n";
+    gflvnlog::Line("INFO") << "music-ready id=" << id << " loaded=" << bool(curMusic)
+                         << " ms=" << gflvnlog::milliseconds() - musicAt;
 }
 
 void Player::drawSceneLoading() {
@@ -1129,6 +1162,11 @@ void Player::drawAll(int sayPage, const json* sayEv) {
         }
     }
     SDL_RenderPresent(ren);
+    if (firstSceneFramePending) {
+        firstSceneFramePending = false;
+        gflvnlog::Line("INFO") << "first-story-frame scene=" << currentSceneId
+                             << " total_ms=" << gflvnlog::milliseconds() - sceneLoadStarted;
+    }
     trimImages();
 }
 
@@ -1725,7 +1763,7 @@ void Player::loadProgress() {
         for (const auto& id : data.value("started", json::array())) startedScenes.insert(id.get<std::string>());
         for (const auto& id : data.value("read", json::array())) readScenes.insert(id.get<std::string>());
     } catch (const std::exception& e) {
-        std::cerr << "WARN invalid progress file: " << e.what() << "\n";
+        gflvnlog::Line("WARN") << "WARN invalid progress file: " << e.what() << "\n";
     }
 }
 
@@ -1778,7 +1816,7 @@ void Player::setup(json verifiedIndex) {
     // 4096 samples (~93 ms at 44.1 kHz) absorbs short Vita PNG decode spikes
     // without making this non-interactive VN feel laggy.
     audioReady = Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 4096) == 0;
-    if (!audioReady) std::cerr << "WARN: audio disabled: " << Mix_GetError() << "\n";
+    if (!audioReady) gflvnlog::Line("WARN") << "WARN: audio disabled: " << Mix_GetError() << "\n";
     CHECK(TTF_Init() == 0, "ttf");
     font = TTF_OpenFont(fontPath.c_str(), 20);
     nameFont = TTF_OpenFont(fontPath.c_str(), 21);
@@ -2216,7 +2254,8 @@ int Player::run() {
     if (audioReady) {
         stopMusic();
     }
-    std::cout << "scene finished\n";
+    logVitaMemory();
+    gflvnlog::Line("INFO") << "scene-end scene=" << currentSceneId << " result=" << rc;
     return rc;
 }
 
@@ -2686,7 +2725,7 @@ static void showDataPackWarning() {
     const char* art = "runtime/ui/data-pack-required.png";
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
-        std::cerr << "cannot initialize data warning: " << SDL_GetError() << "\n";
+        gflvnlog::Line("WARN") << "cannot initialize data warning: " << SDL_GetError() << "\n";
         return;
     }
     {
@@ -2726,14 +2765,18 @@ static void showDataPackWarning() {
                 }
             }
         } else {
-            std::cerr << "cannot display data warning: " << SDL_GetError() << "\n";
+            gflvnlog::Line("WARN") << "cannot display data warning: " << SDL_GetError() << "\n";
         }
     }
     SDL_Quit();
 }
 
 int main(int argc, char** argv) {
+    gflvnlog::Session logs;
+    try {
+    logVitaMemory();
 #ifdef GFLVN_VITA
+    configureVitaClocks();
     // Vita launches without argv; data lives in the vpk
     (void)argc;
     (void)argv;
@@ -2754,9 +2797,13 @@ int main(int argc, char** argv) {
     const bool checkData = false;
 #endif
     if (checkData) {
+        const auto checkAt = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "data-check begin root=" << root;
         const auto issue = validateDataPack(root, startupData);
+        gflvnlog::Line("INFO") << "data-check ms=" << gflvnlog::milliseconds() - checkAt
+                             << " valid=" << issue.empty();
         if (!issue.empty()) {
-            std::cerr << "Data pack rejected (" << root << "): " << issue << "\n";
+            gflvnlog::Line("WARN") << "Data pack rejected (" << root << "): " << issue << "\n";
             showDataPackWarning();
             return 1;
         }
@@ -2809,7 +2856,7 @@ int main(int argc, char** argv) {
     }
 
     if (chapters.empty()) {
-        if (!fs::exists(root + "/scene.ir.json")) { std::cerr << "no scenes found\n"; return 1; }
+        if (!fs::exists(root + "/scene.ir.json")) { gflvnlog::Line("WARN") << "no scenes found\n"; return 1; }
         chapters.push_back({ "scene", { "scene.ir.json" }, { "scene" } });
     }
 
@@ -2897,7 +2944,6 @@ int main(int argc, char** argv) {
                     }
                     const auto& file = story["files"][partIndex];
                     std::string id = file.value("id", "");
-                                 " \u00b7 " + file.value("label", "Part");
                     p.loadScene(root + "/scenes/" + id + ".ir.json");
                     if (p.run() == -1) return 0;
                 }
@@ -2917,4 +2963,8 @@ int main(int argc, char** argv) {
         if (p.run() == -1) break;   // -2 = back to chapter menu, 0 = scene finished
     }
     return 0;
+    } catch (const std::exception& error) {
+        gflvnlog::Line("ERROR") << "FATAL unhandled runtime error: " << error.what();
+        return 1;
+    }
 }

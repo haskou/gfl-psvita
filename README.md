@@ -18,7 +18,7 @@
 
 ## 在 Vita 上使用
 
-1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.17`，气泡名称「少女前线故事版」）。
+1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.19`，气泡名称「少女前线故事版」）。
 2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
 3. 可选：同目录放入 960×544 的 `title.jpg`，并将仓库里的 [`data/startup/`](data/startup/) 复制为 `ux0:data/GirlsFrontline/startup/`，启用开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
 
@@ -46,6 +46,14 @@
 
 - [技术手册](docs/guides/vita.zh-CN.md)：Vita / 桌面构建、本地导入、启动媒体、DXT 和故障排查。
 - 在根目录执行 `python -m pip install -e .` 和 `python tests/run.py`。需要本地语料的检查在缺少依赖时标为 `SKIP`，不代表完成了全语料或真机验证。
+
+启动时一次性请求 CPU / GPU / BUS / XBAR 为 **444 / 222 / 222 / 111 MHz**。运行中不持续设频，便于 PSVshell 覆盖；实际频率以真机读数为准。
+
+## 实时日志与内存
+
+运行器通过后台有界队列输出 `[GFLVN]` 日志，供已配置的 CatLog → VitaDeck 接收。默认包含启动、数据包检查、频率、内存和剧情加载阶段；无需开启文件日志。没有接收端也不需要等待网络连接。
+
+VPK 请求 `ATTRIBUTE2=12`（+109 MiB MAIN 模式），newlib 堆配置为 320 MiB；这不是增加 CDRAM，也不代表全部内存可供纹理缓存使用。[接收方式与验证限制](docs/guides/vita.zh-CN.md#6-vitadeck-日志与扩展内存)。
 
 ## 仓库目录
 

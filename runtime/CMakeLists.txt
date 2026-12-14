@@ -4,7 +4,7 @@ project(gflvn CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(gflvn main.cpp)
+add_executable(gflvn main.cpp runtime_log.cpp vita_memory.cpp)
 target_include_directories(gflvn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(VITA)
@@ -36,7 +36,7 @@ if(VITA)
       freetype harfbuzz
       modplug mpg123 ${GFLVN_XMP} opusfile opus vorbisfile vorbis FLAC ogg
       vita2d
-      SceGxm_stub SceDisplay_stub SceAppMgr_stub SceAppUtil_stub
+      SceLibKernel_stub SceGxm_stub SceDisplay_stub SceAppMgr_stub SceAppUtil_stub
       SceTouch_stub SceCommonDialog_stub SceAudio_stub SceCtrl_stub SceSysmodule_stub
       SceAudioIn_stub SceHid_stub SceMotion_stub ScePower_stub SceProcessmgr_stub SceIofilemgr_stub
       pthread m stdc++)
@@ -46,10 +46,21 @@ if(VITA)
   vita_create_self(gflvn.self gflvn)
   # vpk packaging happens in tools/vita/build_vita.sh (vita-pack-vpk handles dirs)
 else()
+  include(CTest)
+  find_package(Threads REQUIRED)
+  if(BUILD_TESTING)
+    add_executable(console_queue_test ../tests/native/console_queue.cpp)
+    target_include_directories(console_queue_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(console_queue_test PRIVATE Threads::Threads)
+    # Assertions are the native test oracle, including Release builds.
+    target_compile_options(console_queue_test PRIVATE -UNDEBUG)
+    add_test(NAME console_queue COMMAND console_queue_test)
+    set_tests_properties(console_queue PROPERTIES TIMEOUT 10)
+  endif()
   find_package(SDL2 REQUIRED)
   find_package(SDL2_image REQUIRED)
   find_package(SDL2_mixer REQUIRED)
   find_package(SDL2_ttf REQUIRED)
   target_link_libraries(gflvn PRIVATE
-      SDL2::SDL2 SDL2_image::SDL2_image SDL2_mixer::SDL2_mixer SDL2_ttf::SDL2_ttf)
+      Threads::Threads SDL2::SDL2 SDL2_image::SDL2_image SDL2_mixer::SDL2_mixer SDL2_ttf::SDL2_ttf)
 endif()

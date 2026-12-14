@@ -18,7 +18,7 @@ This project is a refactored version of [haskou/gfl-psvita](https://github.com/h
 
 ## Run on Vita
 
-1. Install `GFLVN0002-test.vpk` from a local build (version `00.17`, bubble title `少女前线故事版`).
+1. Install `GFLVN0002-test.vpk` from a local build (version `00.19`, bubble title `少女前线故事版`).
 2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
 3. Optionally add a 960×544 `title.jpg` there and copy [`data/startup/`](data/startup/) to `ux0:data/GirlsFrontline/startup/` to enable the splash, OP, and title music. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
 
@@ -46,6 +46,14 @@ The footer shows the controls available on the current screen and hides with the
 
 - [Technical guide](docs/guides/vita.en.md): Vita and desktop builds, local imports, startup media, DXT, and troubleshooting.
 - From the repository root, run `python -m pip install -e .` and `python tests/run.py`. Tests requiring local corpus assets report `SKIP` when those inputs are unavailable; a passing suite is not full-corpus or hardware validation.
+
+At boot the runtime requests **444 / 222 / 222 / 111 MHz** for CPU / GPU / BUS / XBAR once. It does not continuously reset clocks, allowing PSVshell to override them. Verify actual clocks on hardware.
+
+## Live logs and memory
+
+A bounded background queue emits `[GFLVN]` console records for an existing CatLog → VitaDeck setup. Boot, pack validation, clocks, memory, and story loading stages are logged without enabling disk logs. The app does not connect to or wait for a network receiver.
+
+The VPK requests `ATTRIBUTE2=12` (+109 MiB MAIN mode) with a 320 MiB newlib heap. This does not enlarge CDRAM or turn all MAIN memory into a texture cache. See [setup and verification limits](docs/guides/vita.en.md#6-vitadeck-logs-and-expanded-memory).
 
 ## Repository layout
 

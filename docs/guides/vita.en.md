@@ -4,7 +4,7 @@
 
 ## 1. Installation and data layout
 
-The standalone build uses install ID `GFLVN0002` and version `00.17`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
+The standalone build uses install ID `GFLVN0002` and version `00.19`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
 
 ```text
 ux0:data/GirlsFrontline/
@@ -84,6 +84,8 @@ python tools/packaging/vita_bc.py --pack build/chinese/pack --out build/chinese/
 
 BC1 / BC3 blocks use Vita swizzle order and retain logical dimensions. Patched SDL2 uploads them via GXM, with PNG/JPEG fallback when a BC asset is absent or cannot load. For example, 1024×1024 BC1 occupies 512 KiB in texture blocks, versus 4 MiB for RGBA8888. Alignment and padding can make the savings smaller, and BC files may be larger than the original PNGs on disk. See `dxt-audit.json` for the generated results. When switching packs, use all four required files from the same build.
 
+The runtime requests CPU 444, GPU 222, BUS 222, and XBAR 111 MHz once at boot, logging each return code and clock readback to the console. It does not reset clocks during gameplay, menu transitions, or resume, and never edits plugin settings. Follow the [upstream PSVshell instructions](https://github.com/Electry/PSVshell) for installation and controls; an enabled plugin can use a profile for `GFLVN0002`. Only the build and call placement have been verified here. Plugin overrides and suspend/resume need hardware testing.
+
 ## 5. Runtime behavior and troubleshooting
 
 - **Lists:** An SDL render target caches the visible list. The roughly 90 ms selection transition and button hints are drawn in the foreground. Posters and logos refresh about 150 ms after navigation stops, not on each repeat. Ordinary drawing is the fallback if render targets are unavailable.
@@ -92,3 +94,19 @@ BC1 / BC3 blocks use Vita swizzle order and retain logical dimensions. Patched S
 - **Verification:** `python tests/run.py` runs the standalone suites and skips cases missing local corpus inputs. `GFLVN_AUTO=1` enables desktop scene smoke tests. Record desktop builds, VPK structure, emulator tests, and hardware tests separately.
 
 [Screenshots](../../README.en.md#screenshots) · [Third-party notices and ownership](../../THIRD_PARTY_NOTICES.md)
+
+## 6. VitaDeck logs and expanded memory
+
+### Live console logs
+
+This version follows the Tsukihime project's design with an independent C++ implementation: the main thread submits bounded records and a worker calls `sceClibPrintf`. It opens no network socket or log file. Configure CatLog on Vita and VitaDeck on the computer using those tools' instructions, then filter for `[GFLVN]`. The app does not change plugin settings, IP addresses, or `tai/config.txt`, and bundles no plugin.
+
+Default logs include boot, pack checks, requested/read-back clocks, free MAIN/CDRAM, scene parsing and pagination times, first-frame time, music loading, missing assets, and errors. `scene-read`, `scene-prepare`, and `first-story-frame` distinguish loading phases, not progress percentages. Enable `profile-assets` as described above for detailed asset timing.
+
+The queue holds at most 128 records, each below 900 console bytes, preserving UTF-8 boundaries and removing control characters. The producer does not wait for the sink; a full queue or lock contention drops records. Exit counters include `dropped` and `write_failures`. Shutdown drains for a bounded time, so a stuck receiver should not hang the app. Last records before a crash are not guaranteed, and no per-frame logging is added.
+
+### +109 MiB MAIN mode
+
+Both Vita packaging paths set DWORD `ATTRIBUTE2=12` (`0x0C`) to request expanded MAIN memory. Strong C globals configure a 320 MiB newlib heap, 4 MiB Sony libc heap, and 2 MiB main-thread stack. This leaves headroom for native mappings, threads, and services rather than reserving the entire 365 MiB pool as a heap. CDRAM and the 48 MiB image cache budget are unchanged.
+
+`newlib_heap_bytes` is a configured size. `free_main_bytes` describes separately available memory blocks and excludes the heap already reserved by newlib; it is not the remaining malloc budget. SFO and ELF settings can be verified on the host, but actual allocation, plugin delivery, and suspend/resume need hardware testing. If the system cannot allocate the heap, startup can fail before main, outside the app's logging coverage.

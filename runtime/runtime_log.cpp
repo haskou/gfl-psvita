@@ -62,7 +62,7 @@ Session::Session() {
     SDL_LogGetOutputFunction(&previousOutput, &previousUserdata);
     SDL_LogSetOutputFunction(sdlOutput, nullptr);
     SDL_LogSetAllPriority(SDL_LOG_PRIORITY_INFO);
-    write("INFO", "BOOT GFLVN runtime 00.25; console=VitaDeck/CatLog");
+    write("INFO", "BOOT GFLVN runtime 01.00; console=VitaDeck/CatLog");
 }
 Session::~Session() {
     const auto active = std::atomic_load(&queue);

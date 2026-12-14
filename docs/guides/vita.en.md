@@ -4,7 +4,7 @@
 
 ## 1. Installation and data layout
 
-The standalone build uses install ID `GFLVN0002` and version `00.25`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
+The standalone build uses install ID `GFLVN0002` and version `01.00`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
 
 ```text
 ux0:data/GirlsFrontline/
@@ -35,7 +35,7 @@ sh tools/vita/build_sdl_bc.sh research/SDL build/sdl-bc
 sh tools/vita/build_vita_test.sh build/vita-test build/sdl-bc/libSDL2.a
 ```
 
-The SDL source must be `release-2.32.8` at `98d1f3a45aae568ccd6ed5fec179330f47d4d356`. The script exports that exact commit and applies the [BC patch](../../runtime/patches/sdl-2.32.8-vita-bc.patch) in a temporary directory without changing the checkout or system SDK. The output is `build/vita-test/GFLVN0002-test.vpk`. An optional third argument selects a custom `sce_sys` directory. Only its artwork and template are copied; the script generates `param.sfo`.
+The SDL source must be `release-2.32.8` at `98d1f3a45aae568ccd6ed5fec179330f47d4d356`. The script exports that exact commit and applies the [BC patch](../../runtime/patches/sdl-2.32.8-vita-bc.patch) in a temporary directory without changing the checkout or system SDK. The output is `build/vita-test/GFLVN0002-v1.0.vpk`. An optional third argument selects a custom `sce_sys` directory. Only its artwork and template are copied; the script generates `param.sfo`.
 
 Desktop builds require development packages for SDL2, SDL2_image, SDL2_mixer, and SDL2_ttf. Desktop can read loose assets or a local pack, but does not use Vita's compressed GXM upload path.
 

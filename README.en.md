@@ -4,6 +4,21 @@
 
 This project is a refactored version of [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita), an unofficial story player for Girls’ Frontline. Python tools convert `avgtxt` into portable scene JSON, and a C++ / SDL2 runtime plays it on PS Vita and desktop. The repository does not supply the original game or a story data pack. Use data you have the right to use.
 
+## v1.0: What changed from upstream
+
+Baseline: [haskou/gfl-psvita `dadbb04`](https://github.com/haskou/gfl-psvita/tree/dadbb0429b360bde12cbdccef9866524212dae41) · [source diff](https://github.com/ATSPwang618/gfl-psvita-RE/compare/dadbb0429b360bde12cbdccef9866524212dae41...v1.0).
+Upstream already provided `avgtxt` → JSON conversion, the 960×544 SDL2 player, hierarchical story selection, progress and read state, backlog, autoplay, choices, and a seekable `data.gfpak`. This project builds on those features rather than introducing them.
+
+| Area | Changes in this refactor |
+|---|---|
+| Installation and data | A standalone `GFLVN0002` runtime VPK reads external data from `ux0:data/GirlsFrontline/` and displays a bilingual notice for missing or mismatched files. The separate local `GFLVN0001` packaging path remains available. |
+| Chinese support and UI | Chinese import and packing tools, fonts and pagination; redesigned title and lists, no search box, lightweight selection transitions, control hints on the main screens, and a gray loading screen. Optional title art, fading splash, skippable OP, and looping title music. |
+| Vita performance | BC1/BC3 (DXT1/DXT5) for compatible textures with image fallback; cached list backgrounds, on-demand pagination, buffered fonts, decoded SFX reuse, and branch-aware audio read-ahead. Unfinished prefetches and cold decoding can still stall. |
+| Diagnostics and budgets | Asynchronous CatLog/VitaDeck logs without Vita log files. One-time 444/222/222/111 MHz clock requests and the +109 MiB MAIN mode; no extra CDRAM. |
+| Project organization | Separate runtime, import and packaging tools; bilingual guides and screenshots. Builds on the existing GitHub Actions with native regression tests and startup-media backup checks. |
+
+**Validation scope:** VitaDeck logging and story loads were observed on hardware in earlier test builds. The release package has build and desktop regression coverage, not full-corpus or full hardware performance acceptance. Game story data is not included.
+
 ## Screenshots
 
 ![Main menu showing the title art, story categories, and button hints](docs/screenshots/story-menu.jpg)
@@ -18,7 +33,7 @@ This project is a refactored version of [haskou/gfl-psvita](https://github.com/h
 
 ## Run on Vita
 
-1. Install `GFLVN0002-test.vpk` from a local build (version `00.25`, bubble title `少女前线故事版`).
+1. Install `GFLVN0002-v1.0.vpk` from the [v1.0 Release](https://github.com/ATSPwang618/gfl-psvita-RE/releases/tag/v1.0) (Vita version `01.00`, bubble title `少女前线故事版`).
 2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
 3. Optionally add a 960×544 `title.jpg` there and copy [`data/startup/`](data/startup/) to `ux0:data/GirlsFrontline/startup/` to enable the splash, OP, and title music. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
 

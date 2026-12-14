@@ -4,6 +4,21 @@
 
 本项目是 [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita) 的重构版本，一款非官方的《少女前线》剧情播放器。Python 工具把 `avgtxt` 转成可移植的场景 JSON，C++ / SDL2 运行器在 PS Vita 和桌面上播放。项目不提供原游戏或剧情资源包，请使用自己有权使用的数据。
 
+## v1.0：相对上游的变化
+
+比较基线：[haskou/gfl-psvita `dadbb04`](https://github.com/haskou/gfl-psvita/tree/dadbb0429b360bde12cbdccef9866524212dae41) · [代码差异](https://github.com/ATSPwang618/gfl-psvita-RE/compare/dadbb0429b360bde12cbdccef9866524212dae41...v1.0)。
+上游已实现 `avgtxt` → JSON、960×544 SDL2 播放器、分层剧情选择、存档与已读、回顾、自动播放、剧情分支及可寻址 `data.gfpak`。这些是本项目继承的基础，不是 v1.0 新增功能。
+
+| 方面 | 本重构的新增与优化 |
+|---|---|
+| 安装与数据 | 增加独立运行器 VPK `GFLVN0002`，从 `ux0:data/GirlsFrontline/` 读取外置数据；缺失或不匹配时显示中英双语提示。保留另一个 `GFLVN0001` 本地打包流程。 |
+| 中文与界面 | 增加中文数据导入与打包工具、中文字体与分页处理。重做标题和列表，移除搜索框，增加轻量选中动画、各主要页面按键提示及灰色加载页；支持自定义标题图、渐变开场图、可跳过 OP 和循环标题音乐。 |
+| Vita 性能 | 为兼容素材增加 BC1/BC3（DXT1/DXT5）纹理与图像回退，缓存列表背景、按需分页、内存缓冲字体，复用解码音效并沿当前分支预读音频。未完成的预读与首次解码仍可能阻塞。 |
+| 诊断与资源预算 | 异步输出 CatLog/VitaDeck 实时日志，不在 Vita 写日志文件。启动一次性请求 444/222/222/111 MHz，VPK 请求 +109 MiB MAIN 模式；不增加 CDRAM。 |
+| 工程组织 | 分离运行器、导入和打包工具，补齐双语技术手册与截图；扩展既有 GitHub Actions，增加原生回归测试和启动媒体备份检查。 |
+
+**验证范围：**已在真机观察到先前测试版的 VitaDeck 日志和剧情加载；发布包通过构建及桌面回归验证。`v1.0` 不代表所有剧情、素材或真机性能都已验收，也不附带原游戏剧情数据。
+
 ## 项目截图
 
 ![主菜单：标题背景、剧情分类与底部按键提示](docs/screenshots/story-menu.jpg)
@@ -18,7 +33,7 @@
 
 ## 在 Vita 上使用
 
-1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.25`，气泡名称「少女前线故事版」）。
+1. 从 [v1.0 Release](https://github.com/ATSPwang618/gfl-psvita-RE/releases/tag/v1.0) 下载并安装 `GFLVN0002-v1.0.vpk`（Vita 版本 `01.00`，气泡名称「少女前线故事版」）。
 2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
 3. 可选：同目录放入 960×544 的 `title.jpg`，并将仓库里的 [`data/startup/`](data/startup/) 复制为 `ux0:data/GirlsFrontline/startup/`，启用开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
 

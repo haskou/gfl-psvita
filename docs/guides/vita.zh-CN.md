@@ -4,7 +4,7 @@
 
 ## 1. 安装与数据布局
 
-当前独立构建的安装 ID 是 `GFLVN0002`，版本 `00.25`。VPK 只包含运行器、字体、许可、LiveArea 和数据提示图。安装后，把本地生成的四个必需数据文件放进数据目录：
+当前独立构建的安装 ID 是 `GFLVN0002`，版本 `01.00`。VPK 只包含运行器、字体、许可、LiveArea 和数据提示图。安装后，把本地生成的四个必需数据文件放进数据目录：
 
 ```text
 ux0:data/GirlsFrontline/
@@ -35,7 +35,7 @@ sh tools/vita/build_sdl_bc.sh research/SDL build/sdl-bc
 sh tools/vita/build_vita_test.sh build/vita-test build/sdl-bc/libSDL2.a
 ```
 
-SDL 源目录必须位于 `release-2.32.8` 的 `98d1f3a45aae568ccd6ed5fec179330f47d4d356`。脚本从该提交导出源码，在临时目录应用 [BC 补丁](../../runtime/patches/sdl-2.32.8-vita-bc.patch)，不会改动 SDL 源检出或系统 SDK。产物为 `build/vita-test/GFLVN0002-test.vpk`。可将自定义 `sce_sys` 目录作为第三个参数；脚本只复制美术和模板，`param.sfo` 由脚本重新生成。
+SDL 源目录必须位于 `release-2.32.8` 的 `98d1f3a45aae568ccd6ed5fec179330f47d4d356`。脚本从该提交导出源码，在临时目录应用 [BC 补丁](../../runtime/patches/sdl-2.32.8-vita-bc.patch)，不会改动 SDL 源检出或系统 SDK。产物为 `build/vita-test/GFLVN0002-v1.0.vpk`。可将自定义 `sce_sys` 目录作为第三个参数；脚本只复制美术和模板，`param.sfo` 由脚本重新生成。
 
 桌面需要 SDL2、SDL2_image、SDL2_mixer 和 SDL2_ttf 的开发包。可读松散资源或本地包；桌面不走 Vita 的 GXM 压缩上传路径。
 

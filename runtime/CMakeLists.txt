@@ -42,7 +42,10 @@ if(VITA)
       pthread m stdc++)
   target_link_libraries(gflvn PRIVATE -Wl,--start-group ${VITA_LIBS} -Wl,--end-group)
   # Reserve room after the RX segment for vita-elf-create's SCE metadata.
-  target_link_options(gflvn PRIVATE -Wl,--defsym=__sce_headroom=0x2000)
+  # VitaSDK libstdc++ checks weak pthread symbols; linking libpthread.a alone
+  # does not extract those members, so std::thread can throw before pthread_create.
+  target_link_options(gflvn PRIVATE -Wl,--defsym=__sce_headroom=0x2000
+      -Wl,-u,pthread_cancel,-u,pthread_once)
   vita_create_self(gflvn.self gflvn)
   # vpk packaging happens in tools/vita/build_vita.sh (vita-pack-vpk handles dirs)
 else()
@@ -61,6 +64,21 @@ else()
   find_package(SDL2_image REQUIRED)
   find_package(SDL2_mixer REQUIRED)
   find_package(SDL2_ttf REQUIRED)
+  if(BUILD_TESTING)
+    add_executable(font_source_test ../tests/native/font_source.cpp)
+    target_include_directories(font_source_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(font_source_test PRIVATE -UNDEBUG)
+    target_link_libraries(font_source_test PRIVATE SDL2::SDL2 SDL2_ttf::SDL2_ttf)
+    add_test(NAME font_source COMMAND font_source_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/fonts/NotoSansHans-Regular.ttf")
+    set_tests_properties(font_source PROPERTIES TIMEOUT 10)
+    add_executable(audio_ahead_test ../tests/native/audio_ahead.cpp)
+    target_include_directories(audio_ahead_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(audio_ahead_test PRIVATE -UNDEBUG)
+    target_link_libraries(audio_ahead_test PRIVATE SDL2::SDL2)
+    add_test(NAME audio_ahead COMMAND audio_ahead_test)
+    set_tests_properties(audio_ahead PROPERTIES TIMEOUT 10)
+  endif()
   target_link_libraries(gflvn PRIVATE
       Threads::Threads SDL2::SDL2 SDL2_image::SDL2_image SDL2_mixer::SDL2_mixer SDL2_ttf::SDL2_ttf)
 endif()

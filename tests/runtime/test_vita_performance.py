@@ -55,6 +55,32 @@ def test_vita_clocks_are_requested_once_at_boot_not_during_frames():
     assert "scePowerSet" not in SOURCE.split("int Player::run()",1)[1].split("static void showDataPackWarning",1)[0]
 
 
+def test_packed_sfx_uses_buffer_and_reuses_bounded_decoded_chunks():
+    sfx = SOURCE.split('Mix_Chunk* Player::decodeSfx(', 1)[1].split('void Player::stopMusic()', 1)[0]
+    assert 'SDL_RWFromConstMem' in sfx
+    assert 'Mix_LoadWAV_RW(rw, 1)' in sfx and 'sfxCache.find(' in sfx
+    assert 'sfxBytes > sfxBudget' in sfx
+    assert 'Mix_Playing(channel) && Mix_GetChunk(channel)' in sfx
+    assert SOURCE.count('liveSfx') == 0
+
+
+def test_audio_lookahead_is_branch_aware_and_stops_at_choice():
+    scan = SOURCE.split('void Player::warmStoryAudio(', 1)[1].split('bool Player::playStartupMusic(', 1)[0]
+    assert 'i - pc <= 64' in scan
+    assert 'ev.value("gate", branch) != branch' in scan
+    assert 'if (type == "choice" || type == "end") break;' in scan
+    assert 'sfxAhead.start(' in scan and 'musicAhead.start(' in scan
+    assert 'warmStoryAudio(pc, activeBranch);' in SOURCE
+
+
+def test_audio_prefetch_hands_off_only_matching_assets_and_keeps_fallback():
+    assert 'sfxAhead.take(path, warmed)' in SOURCE
+    assert 'musicAhead.take(path, musicBuffer)' in SOURCE
+    assert 'else chunk = loadSfx(path);' in SOURCE
+    assert 'musicBuffer = readPackedAudio(path, 128 * 1024 * 1024ULL);' in SOURCE
+    assert SOURCE.index('finishAudioAhead();', SOURCE.index('int Player::run()')) < SOURCE.index('"scene-end scene="')
+
+
 if __name__ == "__main__":
     from tests.support import run_module_tests
 

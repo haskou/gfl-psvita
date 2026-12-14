@@ -26,11 +26,12 @@ done
 cmake -S "$ROOT/runtime" -B "$WORK/build" -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release -DGFLVN_VITA_TEST_APP=ON -DGFLVN_BC_SDL2="$BC"
 cmake --build "$WORK/build" --parallel "${GFLVN_JOBS:-4}"
+sh "$ROOT/tools/vita/check_console_thread_symbols.sh" "$WORK/build/gflvn"
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/runtime/OFL.txt" "$ROOT/runtime/APACHE-2.0.txt" "$WORK/licenses/"
 if [ -f "$(dirname -- "$BC")/SDL-LICENSE.txt" ]; then
     cp "$(dirname -- "$BC")/SDL-LICENSE.txt" "$WORK/licenses/"
 fi
-vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0002 -s APP_VER=00.19 -s STITLE="少女前线故事版" "少女前线故事版" "$WORK/param.sfo"
+vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0002 -s APP_VER=00.25 -s STITLE="少女前线故事版" "少女前线故事版" "$WORK/param.sfo"
 vita-pack-vpk -s "$WORK/param.sfo" -b "$WORK/build/gflvn.self" "$OUT/GFLVN0002-test.vpk" \
     -a "$ROOT/runtime/ui/data-pack-required.png=ui/data-pack-required.png" \
     -a "$ROOT/runtime/fonts=fonts" -a "$WORK/sce_sys=sce_sys" -a "$WORK/licenses=licenses"

@@ -4,7 +4,7 @@
 
 ## 1. Installation and data layout
 
-The standalone build uses install ID `GFLVN0002` and version `00.19`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
+The standalone build uses install ID `GFLVN0002` and version `00.25`. The VPK contains only the runtime, fonts, notices, LiveArea files, and the data-pack notice. After installation, put the four required files from your locally generated pack in the data directory:
 
 ```text
 ux0:data/GirlsFrontline/
@@ -90,7 +90,7 @@ The runtime requests CPU 444, GPU 222, BUS 222, and XBAR 111 MHz once at boot, l
 
 - **Lists:** An SDL render target caches the visible list. The roughly 90 ms selection transition and button hints are drawn in the foreground. Posters and logos refresh about 150 ms after navigation stops, not on each repeat. Ordinary drawing is the fallback if render targets are unavailable.
 - **Stories:** After a story is confirmed, the runtime presents a gray loading screen before reading and preparing the script. The first scene frame replaces it without a fixed delay. The parser emits events for the player. Missing sprites can fall back to an alias or another expression for the same character; narrator lines without stage entries do not force sprites onto the stage. Dialogue pagination uses the drawing viewport, and empty dialogue does not stop later events.
-- **Diagnostics:** Create an empty `profile-assets` file in `ux0:data/GirlsFrontline/` and restart to collect `asset-timings.tsv` and `story-issues.tsv`. Copy logs before restarting and remove the marker when done. To compare DXT with the original images, create an empty `disable-bc` marker and restart. Use the same scene and logging settings for cold and warm loads.
+- **Diagnostics:** Create an empty `profile-assets` marker in `ux0:data/GirlsFrontline/` and restart to stream detailed asset timings to VitaDeck. No local log files are written. For a DXT A/B check, use an empty `disable-bc` marker and compare the same scene with the same logging settings.
 - **Verification:** `python tests/run.py` runs the standalone suites and skips cases missing local corpus inputs. `GFLVN_AUTO=1` enables desktop scene smoke tests. Record desktop builds, VPK structure, emulator tests, and hardware tests separately.
 
 [Screenshots](../../README.en.md#screenshots) · [Third-party notices and ownership](../../THIRD_PARTY_NOTICES.md)
@@ -101,9 +101,25 @@ The runtime requests CPU 444, GPU 222, BUS 222, and XBAR 111 MHz once at boot, l
 
 This version follows the Tsukihime project's design with an independent C++ implementation: the main thread submits bounded records and a worker calls `sceClibPrintf`. It opens no network socket or log file. Configure CatLog on Vita and VitaDeck on the computer using those tools' instructions, then filter for `[GFLVN]`. The app does not change plugin settings, IP addresses, or `tai/config.txt`, and bundles no plugin.
 
-Default logs include boot, pack checks, requested/read-back clocks, free MAIN/CDRAM, scene parsing and pagination times, first-frame time, music loading, missing assets, and errors. `scene-read`, `scene-prepare`, and `first-story-frame` distinguish loading phases, not progress percentages. Enable `profile-assets` as described above for detailed asset timing.
+Story playback reports `story-slow-event` and `story-slow-frame` for samples of 50 ms or more, rate-limited by kind. Normal input waiting is excluded; scripted effects may intentionally take time. Frame samples split drawing, presentation, and cache trimming. For additional read/decode/upload/wait timings, enable `profile-assets` as above.
+
+Default logs include boot, pack checks, requested/read-back clocks, free MAIN/CDRAM, intro, menu and story milestones, music loading, missing assets, and errors. `startup-end` marks the end of the intro phase; `menu-open` / `menu-first-frame` time each list through first presentation, while `menu-select` / `menu-back` record confirmation and back actions. `scene-end` distinguishes completion, return to the menu, and quitting. Scrolling does not log every movement. `scene-read`, `scene-prepare`, and `first-story-frame` distinguish loading phases, not progress percentages. Enable `profile-assets` as described above for detailed asset timing.
 
 The queue holds at most 128 records, each below 900 console bytes, preserving UTF-8 boundaries and removing control characters. The producer does not wait for the sink; a full queue or lock contention drops records. Exit counters include `dropped` and `write_failures`. Shutdown drains for a bounded time, so a stuck receiver should not hang the app. Last records before a crash are not guaranteed, and no per-frame logging is added.
+
+### Shared story performance (00.23)
+
+Story entry no longer paginates the entire script. Dialogue is paginated once when its event is reached; the script viewer lays out its own scrollable index once on demand. The typewriter reuses page layout and the last measured reveal width, and skips unchanged frames when the scene is static. Cold packed sound effects are read into memory before decoding (up to 8 MiB of encoded data per read); a separate decoded cache targets 8 MiB / 48 entries and never evicts a playing effect. Active chunks can temporarily exceed those cache targets. Music behavior and scripted effect timing are unchanged.
+
+Compare `scene-prepare` and `first-story-frame` on the same scene. `story-slow-frame` now splits `stage_ms` and `ui_ms`; `sfx-load` reports cold/cached status (`profile-assets` includes fast cache hits). Report script effects separately from asset stalls.
+
+### Font I/O and text metrics (00.24)
+
+The two bundled fonts are buffered once at startup (about 8.6 MiB of MAIN total); each size has an independent cursor over the shared bytes. This moves glyph file reads out of scrolling and story rendering without changing glyphs or sizing. `font-source` identifies memory/file mode; `dialogue-paginate-slow` and `text-raster-slow` show slow pagination, glyph rasterization and texture uploads separately. These events go to VitaDeck only.
+
+### Packed audio read-ahead (00.25)
+
+Playback looks ahead at most 64 events on the current branch and stops before an unresolved choice. Two bounded slots pre-read one music file (up to 4 MiB) and one sound effect (up to 512 KiB) with independent pack handles. Only the main thread decodes and plays audio; playback order and the foreground fallback are unchanged. `music-ready` splits the remaining read/wait time from decoder setup; `sfx-load` reports `prefetched` and `wait_ms`. An unfinished matching read may still be waited on. SFX decode cost is not removed.
 
 ### +109 MiB MAIN mode
 

@@ -18,7 +18,7 @@ This project is a refactored version of [haskou/gfl-psvita](https://github.com/h
 
 ## Run on Vita
 
-1. Install `GFLVN0002-test.vpk` from a local build (version `00.19`, bubble title `少女前线故事版`).
+1. Install `GFLVN0002-test.vpk` from a local build (version `00.25`, bubble title `少女前线故事版`).
 2. Put `manifest.json`, `chapters.json`, `pack_index.json`, and `data.gfpak` from the same local build of the data pack directly in **`ux0:data/GirlsFrontline/`**. Do not add another directory level.
 3. Optionally add a 960×544 `title.jpg` there and copy [`data/startup/`](data/startup/) to `ux0:data/GirlsFrontline/startup/` to enable the splash, OP, and title music. See the [technical guide](docs/guides/vita.en.md) for filenames, conversion, and upgrade notes.
 

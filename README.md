@@ -18,7 +18,7 @@
 
 ## 在 Vita 上使用
 
-1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.19`，气泡名称「少女前线故事版」）。
+1. 安装 `GFLVN0002-test.vpk`（本地构建脚本生成，版本号 `00.25`，气泡名称「少女前线故事版」）。
 2. 把同一份本地数据包的 `manifest.json`、`chapters.json`、`pack_index.json`、`data.gfpak` 放在 **`ux0:data/GirlsFrontline/`** 根目录。不要再套一层文件夹。
 3. 可选：同目录放入 960×544 的 `title.jpg`，并将仓库里的 [`data/startup/`](data/startup/) 复制为 `ux0:data/GirlsFrontline/startup/`，启用开场图、OP 和标题音乐。文件名、转换方法和升级注意事项见[技术手册](docs/guides/vita.zh-CN.md)。
 

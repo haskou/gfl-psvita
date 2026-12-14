@@ -4,6 +4,8 @@
 
 本项目是 [haskou/gfl-psvita](https://github.com/haskou/gfl-psvita) 的重构版本，一款非官方的《少女前线》剧情播放器。Python 工具把 `avgtxt` 转成可移植的场景 JSON，C++ / SDL2 运行器在 PS Vita 和桌面上播放。项目不提供原游戏或剧情资源包，请使用自己有权使用的数据。
 
+**演示视频**：https://www.bilibili.com/video/BV1myyTzhEHh
+
 ## v1.0：相对上游的变化
 
 比较基线：[haskou/gfl-psvita `dadbb04`](https://github.com/haskou/gfl-psvita/tree/dadbb0429b360bde12cbdccef9866524212dae41) · [代码差异](https://github.com/ATSPwang618/gfl-psvita-RE/compare/dadbb0429b360bde12cbdccef9866524212dae41...v1.0)。

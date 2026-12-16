@@ -1,0 +1,148 @@
+diff --git a/src/render/vitagxm/SDL_render_vita_gxm.c b/src/render/vitagxm/SDL_render_vita_gxm.c
+index 9267b4e..9d2b686 100644
+--- a/src/render/vitagxm/SDL_render_vita_gxm.c
++++ b/src/render/vitagxm/SDL_render_vita_gxm.c
+@@ -100,12 +100,21 @@ static int VITA_GXM_RenderPresent(SDL_Renderer *renderer);
+ static void VITA_GXM_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture);
+ static void VITA_GXM_DestroyRenderer(SDL_Renderer *renderer);
+ 
++/* gflvn extension: static, pre-swizzled BC payloads only. */
++#define GFL_BC1 SDL_FOURCC('G','B','C','1')
++#define GFL_BC3 SDL_FOURCC('G','B','C','3')
++
++static SDL_bool GFL_IsBC(Uint32 format)
++{
++    return format == GFL_BC1 || format == GFL_BC3;
++}
++
+ SDL_RenderDriver VITA_GXM_RenderDriver = {
+     .CreateRenderer = VITA_GXM_CreateRenderer,
+     .info = {
+         .name = "VITA gxm",
+         .flags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_TARGETTEXTURE,
+-        .num_texture_formats = 8,
++        .num_texture_formats = 10,
+         .texture_formats = {
+             [0] = SDL_PIXELFORMAT_ABGR8888,
+             [1] = SDL_PIXELFORMAT_ARGB8888,
+@@ -115,6 +124,8 @@ SDL_RenderDriver VITA_GXM_RenderDriver = {
+             [5] = SDL_PIXELFORMAT_IYUV,
+             [6] = SDL_PIXELFORMAT_NV12,
+             [7] = SDL_PIXELFORMAT_NV21,
++            [8] = GFL_BC1,
++            [9] = GFL_BC3,
+         },
+         .max_texture_width = 4096,
+         .max_texture_height = 4096,
+@@ -124,6 +135,8 @@ SDL_RenderDriver VITA_GXM_RenderDriver = {
+ static int PixelFormatToVITAFMT(Uint32 format)
+ {
+     switch (format) {
++    case GFL_BC1: return SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR;
++    case GFL_BC3: return SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+     case SDL_PIXELFORMAT_ARGB8888:
+         return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB;
+     case SDL_PIXELFORMAT_RGB888:
+@@ -289,6 +302,10 @@ static int VITA_GXM_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture)
+         return SDL_OutOfMemory();
+     }
+ 
++    if (GFL_IsBC(texture->format) && texture->access != SDL_TEXTUREACCESS_STATIC) {
++        SDL_free(vita_texture);
++        return SDL_SetError("Vita BC textures must be static");
++    }
+     vita_texture->tex = create_gxm_texture(
+         data,
+         texture->w,
+@@ -305,6 +322,7 @@ static int VITA_GXM_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture)
+         return SDL_OutOfMemory();
+     }
+ 
++    vita_texture->hscale = (float)texture->h / vita_texture->h;
+     texture->driverdata = vita_texture;
+ 
+     VITA_GXM_SetTextureScaleMode(renderer, texture, texture->scaleMode);
+@@ -346,6 +364,14 @@ static int VITA_GXM_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
+     Uint8 *dst;
+     int row, length, dpitch;
+ 
++    if (GFL_IsBC(texture->format)) {
++        if (rect->x || rect->y || rect->w != texture->w || rect->h != texture->h || pitch != (int)vita_texture->pitch) {
++            return SDL_SetError("Vita BC requires one complete swizzled upload");
++        }
++        SDL_memcpy(gxm_texture_get_datap(vita_texture->tex), pixels, (size_t)pitch * (vita_texture->h / 4));
++        return 0;
++    }
++
+ #if SDL_HAVE_YUV
+     if (vita_texture->yuv || vita_texture->nv12) {
+         VITA_GXM_SetYUVProfile(renderer, texture);
+@@ -751,7 +777,7 @@ static int VITA_GXM_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd
+             vertices[i].x = xy_[0] * scale_x;
+             vertices[i].y = xy_[1] * scale_y;
+             vertices[i].u = uv_[0] * vita_texture->wscale;
+-            vertices[i].v = uv_[1];
++            vertices[i].v = uv_[1] * vita_texture->hscale;
+             vertices[i].color = col_;
+         }
+ 
+diff --git a/src/render/vitagxm/SDL_render_vita_gxm_tools.c b/src/render/vitagxm/SDL_render_vita_gxm_tools.c
+index 31a321a..f6cc49c 100644
+--- a/src/render/vitagxm/SDL_render_vita_gxm_tools.c
++++ b/src/render/vitagxm/SDL_render_vita_gxm_tools.c
+@@ -987,6 +987,9 @@ gxm_texture *create_gxm_texture(VITA_GXM_RenderData *data, unsigned int w, unsig
+     gxm_texture *texture = SDL_calloc(1, sizeof(gxm_texture));
+     int aligned_w = ALIGN(w, 8);
+     int texture_w = w;
++    unsigned int texture_h = h;
++    const int bc_bytes = format == SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR ? 8 :
++                         format == SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR ? 16 : 0;
+     int tex_size = aligned_w * h * tex_format_to_bytespp(format);
+     void *texture_data;
+     int ret;
+@@ -1011,6 +1014,17 @@ gxm_texture *create_gxm_texture(VITA_GXM_RenderData *data, unsigned int w, unsig
+     *return_h = h;
+     *return_pitch = aligned_w * tex_format_to_bytespp(format);
+ 
++    if (bc_bytes) {
++        texture_w = 4;
++        texture_h = 4;
++        while ((unsigned int)texture_w < w) texture_w *= 2;
++        while (texture_h < h) texture_h *= 2;
++        *return_wscale = (float)w / texture_w;
++        *return_h = texture_h;
++        *return_pitch = (texture_w / 4) * bc_bytes;
++        tex_size = *return_pitch * (texture_h / 4);
++    }
++
+     /* Allocate a GPU buffer for the texture */
+     texture_data = vita_gpu_mem_alloc(
+         data,
+@@ -1039,9 +1053,12 @@ gxm_texture *create_gxm_texture(VITA_GXM_RenderData *data, unsigned int w, unsig
+     SDL_memset(texture_data, 0, tex_size);
+ 
+     /* Create the gxm texture */
+-    ret = sceGxmTextureInitLinear(&texture->gxm_tex, texture_data, format, texture_w, h, 0);
++    ret = bc_bytes ? sceGxmTextureInitSwizzled(&texture->gxm_tex, texture_data, format, texture_w, texture_h, 0)
++                   : sceGxmTextureInitLinear(&texture->gxm_tex, texture_data, format, texture_w, h, 0);
+     if (ret < 0) {
+-        free_gxm_texture(data, texture);
++        if (texture->cdram) vita_gpu_mem_free(data, texture_data);
++        else vita_mem_free(texture->data_UID);
++        SDL_free(texture);
+         SDL_LogError(SDL_LOG_CATEGORY_RENDER, "texture init failed: %x\n", ret);
+         return NULL;
+     }
+diff --git a/src/render/vitagxm/SDL_render_vita_gxm_types.h b/src/render/vitagxm/SDL_render_vita_gxm_types.h
+index c72c5eb..79e147d 100644
+--- a/src/render/vitagxm/SDL_render_vita_gxm_types.h
++++ b/src/render/vitagxm/SDL_render_vita_gxm_types.h
+@@ -204,7 +204,7 @@ typedef struct
+     unsigned int pitch;
+     unsigned int w;
+     unsigned int h;
+-    float wscale;
++    float wscale, hscale;
+     SDL_bool yuv;
+     SDL_bool nv12;
+ } VITA_GXM_TextureData;

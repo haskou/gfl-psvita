@@ -97,11 +97,12 @@ def parse_line(line: str, warnings: list):
     line = CONTROL_RE.sub(" ", line.strip())
     if not line:
         return None
-    line = line.replace("：", ": ")  # full-width colon typo in some scripts
-    if ":" not in line:
+    # Accept the fullwidth delimiter without touching Chinese punctuation in dialogue.
+    separator = re.search(r"[:：]", line)
+    if separator is None:
         warnings.append(f"no colon, skipped: `{line[:60]}`")
         return None
-    meta, content = line.split(":", 1)
+    meta, content = line[:separator.start()], line[separator.end():]
     if "||" not in meta:
         warnings.append(f"no || separator, skipped: `{line[:60]}`")
         return None

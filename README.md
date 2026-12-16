@@ -19,6 +19,20 @@ seekable single-file asset pack.
 This is a fan project. It is not affiliated with or endorsed by MICA Team,
 Sunborn, or Darkwinter.
 
+## 0.12.0 preview
+
+Thanks to **[ATSPwang618](https://github.com/ATSPwang618/gfl-psvita-RE/tree/c82e7ab6049ae03b786d16cfb44e58613bbd8da3)**
+for the RE fork. We merged its runtime and tools, including the SDL2 GXM
+patch, menu animation, dialogue pagination, Chinese import support, font
+buffering, audio prefetch, sprite fallback and VitaDeck/CatLog diagnostics.
+See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
+
+This version keeps the English data and the original GFLVN0001 save path.
+It restores search in the animated menus, adds background prefetch, responds
+to controls during transitions and selects frequently used art for native
+BC1/BC3 upload. The original images stay in the pack as fallbacks.
+See [Vita builds and diagnostics](docs/vita.md).
+
 ## Project status
 
 The project is alpha software. The complete current English story corpus can
@@ -34,9 +48,8 @@ src/gflvn/           Python avgtxt parser, asset resolver, and IR exporter
 runtime/             Shared C++/SDL2 desktop and Vita player
 runtime/sce_sys/     Vita icon and LiveArea resources
 tools/               Import, extraction, chapter, packaging, and build tools
-docker/              Reproducible extraction and VitaSDK environments
+tools/docker/              Reproducible extraction and VitaSDK environments
 tests/               Test support and golden data
-test_*.py            Unit and local-corpus acceptance tests
 assets/              Generated scenes/media; ignored by Git
 research/            Local upstream data/reference clones; ignored by Git
 ```
@@ -68,16 +81,16 @@ python3 -m pip install -e .
 Build the extraction environment once:
 
 ```sh
-docker build -t gflvn-tools docker/
+docker build -t gflvn-tools tools/docker/
 ```
 
 Import all supported scripts and download their referenced bundles:
 
 ```sh
-python3 tools/import_chapter.py --all
+python3 tools/importers/import_chapter.py --all
 docker run --rm -v "$PWD:/work" -w /work gflvn-tools \
-  python3 tools/extract_assets.py
-python3 tools/build_chapter_tree.py
+  python3 tools/importers/extract_assets.py
+python3 tools/importers/build_chapter_tree.py
 ```
 
 The pipeline writes generated content to `assets/`. Re-running it is
@@ -87,9 +100,9 @@ are removed during a complete import.
 Useful partial commands:
 
 ```sh
-python3 tools/import_chapter.py '-1-*'       # one filename family
-python3 tools/import_chapter.py --manifest   # rebuild current manifest scenes
-python3 tools/fetch_bundles.py --region us --find avgpicprefabs
+python3 tools/importers/import_chapter.py '-1-*'       # one filename family
+python3 tools/importers/import_chapter.py --manifest   # rebuild current manifest scenes
+python3 tools/importers/fetch_bundles.py --region us --find avgpicprefabs
 ```
 
 Event logos and posters can optionally be prepared from a local directory of
@@ -97,8 +110,8 @@ Event logos and posters can optionally be prepared from a local directory of
 
 ```sh
 python3 -m pip install Pillow
-python3 tools/import_event_art.py /path/to/event-art
-python3 tools/build_chapter_tree.py
+python3 tools/importers/import_event_art.py /path/to/event-art
+python3 tools/importers/build_chapter_tree.py
 ```
 
 ## Building
@@ -108,11 +121,11 @@ python3 tools/build_chapter_tree.py
 Build the VitaSDK image, then generate the VPK:
 
 ```sh
-docker build -t gflvn-build-vita -f docker/Dockerfile.vita docker/
-docker run --rm -v "$PWD:/src" gflvn-build-vita /src/tools/build_vita.sh
+docker build -t gflvn-build-vita -f tools/docker/Dockerfile.vita tools/docker/
+docker run --rm -v "$PWD:/src" gflvn-build-vita /src/tools/vita/build_vita.sh
 ```
 
-The result is `build/gflvn.vpk` with title ID `GFLVN0001`. The VPK contains
+The result is `build/gflvn-0.12.0.vpk` with title ID `GFLVN0001`. The VPK contains
 only a handful of installation entries: scenes, PNGs, and OGGs are stored in
 one seekable `data.gfpak`, avoiding thousands of slow small-file writes in
 VitaShell. The pack is read directly at runtime and is not unpacked again on
@@ -140,7 +153,10 @@ Set `GFLVN_AUTO=1` for an automated smoke run.
 | Back to menu | Escape | Start during a story; Circle in menus |
 | Open history | L | Square or Select |
 | Toggle auto mode | A | Triangle |
-| Mark chapter read/unread | Z | Square |
+| Mark chapter read/unread | S | Square |
+| Search a menu | F or click Search | Triangle or tap Search |
+| Clear search filter | Escape | Circle |
+| Skip a transition | X, Space, Enter or click | Cross or tap |
 | Navigate | arrow keys | D-pad |
 | Fast menu navigation | hold arrow key | hold D-pad |
 
@@ -151,7 +167,7 @@ The on-screen footer shows context-specific controls in chapter selection.
 Run every test that is available in the current checkout:
 
 ```sh
-python3 tools/run_tests.py
+python3 tests/run.py
 ```
 
 Pure parser/runtime metadata tests run in a fresh clone. Corpus acceptance

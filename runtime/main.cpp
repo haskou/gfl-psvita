@@ -1,43 +1,80 @@
-// gfl-psvita runtime: plays IR scene JSON (investigation §4 schema) with SDL2.
+// gfl-psvita runtime: plays IR scene JSON with SDL2.
 // Portable: builds for desktop and PS Vita from this single file.
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_mixer.h>
 #include <SDL_ttf.h>
 
+#include "runtime_log.h"
+#include "font_source.h"
+#include "audio_ahead.h"
+#include "data_pack_check.h"
+#include "menu_motion.h"
+#include "startup_video.h"
+
 #ifdef GFLVN_VITA
 #include <psp2/apputil.h>
 #include <psp2/common_dialog.h>
 #include <psp2/ime_dialog.h>
 #include <psp2/io/stat.h>
+#include <psp2/power.h>
 #endif
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
+#include <charconv>
+#include <string_view>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
 #include <fstream>
 #include <iostream>
-#include <list>
-#include <tuple>
-#include "audio_ahead.h"
-#include "font_source.h"
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <list>
+#include <tuple>
 #include <vector>
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
+#ifdef GFLVN_VITA
+#ifdef GFLVN_VITA_TEST_APP
+static constexpr const char* vitaData = "ux0:data/GirlsFrontline";
+#else
+static constexpr const char* vitaData = "ux0:data/GFLVN0001";
+#endif
+#endif
+
+#ifdef GFLVN_VITA
+static void configureVitaClocks() {
+    // Set boot defaults once. Do not fight PSVshell profiles or reapply on resume.
+    const int arm = scePowerSetArmClockFrequency(444);
+    const int gpu = scePowerSetGpuClockFrequency(222);
+    const int bus = scePowerSetBusClockFrequency(222);
+    const int xbar = scePowerSetGpuXbarClockFrequency(111);
+    gflvnlog::Line("INFO") << "Vita clock requests: ARM=444 GPU=222 BUS=222 XBAR=111 MHz"
+              << " (results " << arm << ',' << gpu << ',' << bus << ',' << xbar << ")\n";
+    gflvnlog::Line("INFO") << "Vita clock readback: ARM=" << scePowerGetArmClockFrequency()
+              << " GPU=" << scePowerGetGpuClockFrequency()
+              << " BUS=" << scePowerGetBusClockFrequency()
+              << " XBAR=" << scePowerGetGpuXbarClockFrequency() << " MHz\n";
+}
+#endif
+
 static const int SCREEN_W = 960;
 static const int SCREEN_H = 544;
+static constexpr Uint32 stageTweenMs = 200;
+static constexpr int dialogueBodyWidth = 630;
+static constexpr int dialogueBodyTop = 37;
+static constexpr int dialogueBodyBottom = 122;
 
 static bool isFrontFingerDown(const SDL_Event& event) {
     if (event.type != SDL_FINGERDOWN) return false;
@@ -54,7 +91,7 @@ static bool isFrontFingerDown(const SDL_Event& event) {
 #define CHECK(cond, msg)                                          \
     do {                                                          \
         if (!(cond)) {                                            \
-            std::cerr << "FATAL: " << msg << ": " << SDL_GetError() << "\n"; \
+            gflvnlog::Line("ERROR") << "FATAL: " << msg << ": " << SDL_GetError() << "\n"; \
             exit(1);                                              \
         }                                                         \
     } while (0)
@@ -127,30 +164,29 @@ struct Sprite {
 
 class Player {
 public:
-    Player(const std::string& rootDir) : root(rootDir),
-        latinFonts(findFont()), cjkFonts(findCjkFont()) {
-        manifest = loadJson(manifestPath());
-    }
-
-    ~Player() {
-        finishPrefetch();
-        finishAudioAhead();
-        if (audioReady) {
-            stopMusic();
-            Mix_HaltChannel(-1);
-            for (auto& entry : sfxCache) Mix_FreeChunk(entry.second.chunk);
-            Mix_CloseAudio();
-        }
-        for (auto& entry : texCache) if (entry.second.image.tex) SDL_DestroyTexture(entry.second.image.tex);
-        for (auto& entry : textCache) SDL_DestroyTexture(entry.second.image.tex);
+    explicit Player(const std::string& rootDir, json verifiedManifest = nullptr)
+        : root(rootDir), fontPath(findFont()), latinFonts(fontPath), cjkFonts(findCjkFont()) {
+        manifest = verifiedManifest.is_null() ? loadJson(manifestPath()) : std::move(verifiedManifest);
+        chinese = manifest.value("language", "en-US") == "zh-CN";
     }
 
     bool loadScene(const std::string& path) {
+        sceneLoadStarted = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "scene-begin path=" << path;
+        if (!autoAdvance) drawSceneLoading();
+        const auto readAt = gflvnlog::milliseconds();
         scene = loadJson(path);
+        const auto prepareAt = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "scene-read ms=" << prepareAt - readAt;
         currentSceneId = scene.value("id", "");
+        reportedSprites.clear();
+        preparedDialogue.assign(scene["events"].size(), false);
+        scriptLines.clear();
+        scriptLinesReady = false;
+        gflvnlog::Line("INFO") << "scene-prepare scene=" << currentSceneId
+                             << " ms=" << gflvnlog::milliseconds() - prepareAt;
         if (!autoAdvance && !currentSceneId.empty()) {
-            startedScenes.insert(currentSceneId);
-            saveProgress();
+            if (startedScenes.insert(currentSceneId).second) saveProgress();
         }
         // reset per-scene state
         if (audioReady) {
@@ -163,10 +199,36 @@ public:
         history.clear(); showLog = false; showScript = false; storyUiHidden = false;
         historyScroll = scriptScroll = 0; choiceEv = nullptr;
         callSessionActive = false; callNonRemoteLines = 0; callTransitionAt = 0;
+        firstSceneFramePending = true;
+        lastSlowFrame = lastSlowRaster = lastSlowPagination = 0;
+        logVitaMemory();
         return true;
     }
 
-    void setup();
+    bool chinese = false;
+    const char* tr(const char* en, const char* zh) const { return chinese ? zh : en; }
+    ~Player() {
+        finishAudioAhead();
+        finishPrefetch();
+        stopMusic();
+        if (audioReady) {
+            Mix_HaltChannel(-1);
+            for (const auto& entry : sfxCache) Mix_FreeChunk(entry.second.chunk);
+            Mix_CloseAudio();
+        }
+        for (auto& entry : texCache) if (entry.second.image.tex) SDL_DestroyTexture(entry.second.image.tex);
+        for (auto& entry : textCache) SDL_DestroyTexture(entry.second.image.tex);
+        if (titleArt.tex) SDL_DestroyTexture(titleArt.tex);
+    }
+    std::string mediaRoot() const {
+#ifdef GFLVN_VITA
+        return vitaData;
+#else
+        return root;
+#endif
+    }
+    void setup(json verifiedIndex = nullptr);
+    bool playStartup();
     bool isAuto() const { return autoAdvance; }
     std::vector<std::string> sceneFileNames() const {
         std::vector<std::string> files;
@@ -174,7 +236,6 @@ public:
             files.push_back(id.get<std::string>() + ".ir.json");
         return files;
     }
-    std::string posLabel;       // "Chapter 1-2 · Part 1" shown in-game
     int run();                       // 0 scene finished, -1 quit, -2 back to menu
     int pickScene(const std::vector<std::string>& names, const std::string& title = "",
                   const std::vector<std::vector<std::string>>& descendants = {},
@@ -188,7 +249,11 @@ private:
     std::string packPath;
     std::map<std::string, PackEntry> packEntries;
     std::string bgId;
+    Tex titleArt;
+    bool titleArtChecked = false;
+    const Tex* loadTitleArt();
     json manifest, scene;
+    std::string fontPath;
     gflvn::FontSource latinFonts, cjkFonts;
 
     SDL_Window* win = nullptr;
@@ -199,6 +264,7 @@ private:
     TTF_Font* cjkFont = nullptr;
     TTF_Font* cjkNameFont = nullptr;
     TTF_Font* cjkUiFont = nullptr;
+    uint64_t lastSlowRaster = 0, lastSlowPagination = 0;
 
     struct ImageEntry { Tex image; uint64_t used; };
     std::map<std::string, ImageEntry> texCache;
@@ -216,11 +282,18 @@ private:
     SDL_Color layoutColor{};
     std::vector<std::string> layoutLines;
     std::vector<int> layoutLineChars;
-    int layoutLineHeight = 0;
+    int layoutLineHeight = 0, layoutWrapGap = 0;
     int revealChars = 0, revealWidth = 0;
+    std::vector<bool> preparedDialogue;
+    std::vector<std::pair<std::string, bool>> scriptLines;
+    bool scriptLinesReady = false;
     bool profileAssets = false;
     void logAssetTiming(const char* mode, const std::string& id, size_t bytes,
                         double readMs, double decodeMs, double uploadMs, double waitMs);
+#ifdef GFLVN_VITA_BC
+    bool nativeBc = false;
+    Tex loadBc(const std::string& path);
+#endif
     struct Prefetch {
         const Player* owner = nullptr;
         std::string id, key;
@@ -229,6 +302,8 @@ private:
     } prefetch;
     SDL_Thread* prefetchThread = nullptr;
     std::vector<Sprite> stage;
+    std::map<std::string, std::string> spriteResolutions;
+    std::set<std::string> reportedSprites;
     bool nightOn = false;
     bool memoryMaskOn = false;
     bool snowOn = false;
@@ -274,17 +349,26 @@ private:
     std::set<std::string> readScenes;
     std::string progressPath;
     std::string currentSceneId;
+    uint64_t sceneLoadStarted = 0;
+    bool firstSceneFramePending = false;
+    uint64_t lastSlowFrame = 0;
+    static bool reportSlow(uint64_t now, uint64_t started, uint64_t& lastReport) {
+        if (now - started < 50 || (lastReport && now - lastReport < 500)) return false;
+        lastReport = now;
+        return true;
+    }
 
-    void loadPackIndex() {
+    void loadPackIndex(json index) {
         packPath = root + "/data.gfpak";
-        std::ifstream file(root + "/pack_index.json");
-        if (!file) return;  // loose desktop assets remain supported
-        json index;
-        file >> index;
+        if (index.is_null()) {
+            std::ifstream file(root + "/pack_index.json");
+            if (!file) return;  // loose desktop assets remain supported
+            file >> index;
+        }
         for (auto& [name, value] : index["files"].items()) {
             packEntries[name] = {value[0].get<uint64_t>(), value[1].get<uint64_t>()};
         }
-        std::cerr << "pack index: " << packEntries.size() << " files\n";
+        gflvnlog::Line("INFO") << "pack index: " << packEntries.size() << " files\n";
     }
 
     std::string packKey(const std::string& p) const {
@@ -322,15 +406,15 @@ private:
         auto packed = packEntries.find(key);
         if (packed != packEntries.end()) {
             SDL_RWops* rw = openPacked(key);
-            if (!rw) { std::cerr << "cannot open packed " << key << "\n"; exit(1); }
+            if (!rw) { gflvnlog::Line("WARN") << "cannot open packed " << key << "\n"; exit(1); }
             std::string data((size_t)packed->second.size, '\0');
             size_t got = SDL_RWread(rw, data.data(), 1, data.size());
             SDL_RWclose(rw);
-            if (got != data.size()) { std::cerr << "short read " << key << "\n"; exit(1); }
+            if (got != data.size()) { gflvnlog::Line("WARN") << "short read " << key << "\n"; exit(1); }
             return json::parse(data);
         }
         std::ifstream f(p);
-        if (!f) { std::cerr << "cannot open " << p << "\n"; exit(1); }
+        if (!f) { gflvnlog::Line("WARN") << "cannot open " << p << "\n"; exit(1); }
         json j; f >> j; return j;
     }
 
@@ -360,16 +444,20 @@ private:
             "runtime/fonts/NotoSansHans-Regular.ttf",
         };
         for (const auto& p : candidates) if (fs::exists(p)) return p;
-        return findFont();
+        return fontPath;
 #endif
     }
 
     std::string manifestPath() {
+#ifdef GFLVN_VITA
+        return root + "/manifest.json";
+#else
         const std::string cands[] = { root + "/manifest.json", "assets/manifest.json",
                                       "manifest.json", "app0:/manifest.json" };
         for (const auto& c : cands)
             if (fs::exists(c)) return c;
         return root + "/manifest.json";
+#endif
     }
 
     std::string assetPath(const std::string& id) {
@@ -397,25 +485,39 @@ private:
     SDL_Surface* decodePackedImage(const std::string& key, uint64_t& readDone) const;
     void finishPrefetch();
     void startPrefetch(size_t pc, int branch);
+    json paginateDialogue(const json& event);
+    void prepareDialogueEvent(size_t index);
+    const json* dialoguePages(const json& ev) const;
+    int dialogueBodyLineCapacity(TTF_Font* face) const;
+    void logStoryIssue(const char* issue, size_t eventIndex, const std::string& detail = {});
+    const std::string& resolveSpriteKey(const std::string& requested);
+    bool stageMotionActive(Uint32 now) const;
     Tex* getTextTexture(const std::string& text, TTF_Font* face, SDL_Color color);
+    void layoutStage();
+    void syncStage(const json& entries, size_t eventIndex);
+    void drawAll(int sayPage, const json* sayEv);
+    bool titleMusicAttempted = false;
+    bool playStartupMusic(const char* filename, int loops);
+    void startTitleMusic();
+    void stopMusic();
+    void playMusic(const std::string& id);
     std::vector<uint8_t> readPackedAudio(const std::string& path, size_t cap) const;
     void finishAudioAhead();
     void warmStoryAudio(size_t pc, int branch);
     Mix_Chunk* loadSfx(const std::string& path);
     static Mix_Chunk* decodeSfx(const std::vector<uint8_t>& bytes);
     void trimSfx();
-    void layoutStage();
-    void syncStage(const json& entries);
-    void drawAll(int sayPage, const json* sayEv);
-    void stopMusic();
-    void playMusic(const std::string& id);
     void playSfx(const std::string& id);
     std::vector<std::string> wrapText(const std::string& text, int maxW, TTF_Font* face = nullptr);
     void drawToolbar();
     void drawHistory();
     void drawScript();
     void drawChoices();
+    enum class HintButton { Dpad, Cross, Circle, Square, Triangle, Start, Touch };
+    struct ButtonHint { HintButton button; const char* label; };
+    void drawButtonHints(std::initializer_list<ButtonHint> hints, int x = 22);
     void captureShot();
+    void drawSceneLoading();
     void drawDialog(const std::string& name, const std::string& text, int visibleChars, bool animating);
     void drawText(const std::string& text, TTF_Font* face, SDL_Color color, int x, int y);
     void drawTextPrefix(const std::string& text, int visible, TTF_Font* face,
@@ -464,13 +566,24 @@ void Player::startPrefetch(size_t pc, int branch) {
         if (ev.contains("gate") && ev["gate"].get<int>() != branch) continue;
         const std::string t = ev.value("t", "");
         if (t == "choice" || t == "end") return;
-        if (t != "say") continue;
-        if (!ev.contains("stage")) return;
-        for (const auto& entry : ev["stage"]) {
-            const std::string id = "spr_" + entry.value("char", "") + "_" + std::to_string(entry.value("expr", 0));
+        // A background can be the largest decode before the next line.
+        // Keep one worker and never speculate across a choice.
+        std::vector<std::string> candidates;
+        if (t == "bg") candidates.push_back(ev.value("id", ""));
+        else if (t == "say") {
+            if (!ev.contains("stage")) return;
+            for (const auto& entry : ev["stage"]) {
+                const auto key = "spr_" + entry.value("char", "") + "_" + std::to_string(entry.value("expr", 0));
+                candidates.push_back(resolveSpriteKey(key));
+            }
+        } else continue;
+        for (const auto& id : candidates) {
             if (texCache.count(id)) continue;
             const std::string path = assetPath(id);
             if (path.rfind("@pack:", 0) != 0) continue;
+#ifdef GFLVN_VITA_BC
+            if (nativeBc && packEntries.count(path.substr(6) + ".vbc")) continue;
+#endif
             prefetch.owner = this;
             prefetch.id = id;
             prefetch.key = path.substr(6);
@@ -480,14 +593,14 @@ void Player::startPrefetch(size_t pc, int branch) {
                 work.readDone = work.started;
                 SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
                 try { work.surface = work.owner->decodePackedImage(work.key, work.readDone); }
-                catch (...) { work.surface = nullptr; } // Retry in foreground.
+                catch (...) { work.surface = nullptr; } // Foreground fallback.
                 work.decodeDone = work.owner->profileAssets ? SDL_GetPerformanceCounter() : 0;
                 return 0;
             }, "gfl-image", &prefetch);
             if (!prefetchThread) prefetch.id.clear();
             return; // One surface, one following eligible line. No chapter-wide cache.
         }
-        return;
+        if (t == "say") return;
     }
 }
 
@@ -498,6 +611,44 @@ void Player::logAssetTiming(const char* mode, const std::string& id, size_t byte
             mode, id.c_str(), readMs, decodeMs, uploadMs, waitMs, unsigned(bytes));
 }
 
+#ifdef GFLVN_VITA_BC
+Tex Player::loadBc(const std::string& path) {
+    if (!nativeBc || path.rfind("@pack:", 0) != 0) return {};
+    auto* rw = openPacked(path.substr(6) + ".vbc");
+    if (!rw) return {};
+    const auto close = [](SDL_RWops* stream) { SDL_RWclose(stream); };
+    std::unique_ptr<SDL_RWops, decltype(close)> input(rw, close);
+    char tag[4];
+    if (SDL_RWread(rw, tag, 1, sizeof(tag)) != sizeof(tag) || SDL_memcmp(tag, "VBC1", 4)) return {};
+    const auto w = SDL_ReadLE32(rw), h = SDL_ReadLE32(rw), kind = SDL_ReadLE32(rw);
+    if (!w || !h || w > 2048 || h > 2048 || (kind != 1 && kind != 3)) return {};
+    unsigned pw = 4, ph = 4;
+    while (pw < w) pw *= 2;
+    while (ph < h) ph *= 2;
+    const int pitch = (pw / 4) * (kind == 1 ? 8 : 16);
+    const size_t size = size_t(pitch) * (ph / 4);
+    if (SDL_RWsize(rw) != Sint64(size + 16)) return {};
+    const auto start = profileAssets ? SDL_GetPerformanceCounter() : 0;
+    std::vector<uint8_t> blocks(size);
+    if (SDL_RWread(rw, blocks.data(), 1, size) != size) return {};
+    const auto readDone = profileAssets ? SDL_GetPerformanceCounter() : 0;
+    const auto format = SDL_FOURCC('G', 'B', 'C', kind == 1 ? '1' : '3');
+    SDL_Texture* texture = SDL_CreateTexture(ren, format, SDL_TEXTUREACCESS_STATIC, int(w), int(h));
+    if (!texture) return {};
+    if (SDL_UpdateTexture(texture, nullptr, blocks.data(), pitch) < 0) {
+        SDL_DestroyTexture(texture);
+        return {};
+    }
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    if (profileAssets) {
+        const double ms = 1000.0 / SDL_GetPerformanceFrequency();
+        logAssetTiming(kind == 1 ? "BC1" : "BC3", path, size, (readDone - start) * ms, 0,
+                       (SDL_GetPerformanceCounter() - readDone) * ms, 0);
+    }
+    return {texture, int(w), int(h), size};
+}
+#endif
+
 Tex* Player::getTex(const std::string& id) {
     auto hit = texCache.find(id);
     if (hit != texCache.end()) {
@@ -505,6 +656,12 @@ Tex* Player::getTex(const std::string& id) {
         return &hit->second.image;
     }
     const std::string path = assetPath(id);
+#ifdef GFLVN_VITA_BC
+    if (Tex image = loadBc(path); image.tex) {
+        imageBytes += image.storageBytes;
+        return &texCache.emplace(id, ImageEntry{image, ++textureUse}).first->second.image;
+    }
+#endif
     uint64_t started = profileAssets ? SDL_GetPerformanceCounter() : 0;
     uint64_t readDone = started, decodeDone = started;
     SDL_Surface* surface = nullptr;
@@ -587,15 +744,75 @@ void Player::layoutStage() {
     }
 }
 
-void Player::syncStage(const json& entries) {
+static bool parseSpriteExpression(std::string_view value, int& out) {
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), out);
+    return result.ec == std::errc{} && result.ptr == value.data() + value.size() && out >= 0;
+}
+
+const std::string& Player::resolveSpriteKey(const std::string& requested) {
+    auto [slot, inserted] = spriteResolutions.try_emplace(requested);
+    auto& resolved = slot->second;
+    if (!inserted) return resolved;
+    const auto& images = manifest.at("img");
+    const auto available = [&](const auto& entry) {
+        return entry != images.end() && (packEntries.empty() ||
+            packEntries.count(packKey(entry->template get<std::string>())) != 0);
+    };
+    if (available(images.find(requested))) return resolved = requested;
+    const size_t split = requested.rfind('_');
+    int desired = 0;
+    if (split == std::string::npos || !parseSpriteExpression(std::string_view(requested).substr(split + 1), desired))
+        return resolved;
+    const auto closest = [&](const std::string& stem) {
+        const std::string prefix = stem + "_";
+        std::string best;
+        int bestDistance = 0, bestExpr = 0;
+        for (auto it = images.begin(); it != images.end(); ++it) {
+            const std::string& key = it.key();
+            int expr = 0;
+            if (key.compare(0, prefix.size(), prefix) != 0 ||
+                !parseSpriteExpression(std::string_view(key).substr(prefix.size()), expr) || !available(it)) continue;
+            const int distance = std::abs(expr - desired);
+            if (best.empty() || distance < bestDistance || (distance == bestDistance && expr < bestExpr)) {
+                best = key;
+                bestDistance = distance;
+                bestExpr = expr;
+            }
+        }
+        return best;
+    };
+    const std::string stem = requested.substr(0, split);
+    // The current data pack lacks this specific model variant. Never infer
+    // a different character/costume from a partial match.
+    if (stem == "spr_m4u20sopmodu20iimod-noarmor") {
+        const std::string alias = "spr_m4u20sopmodu20iimod_" + std::to_string(desired);
+        if (available(images.find(alias))) return resolved = alias;
+    }
+    return resolved = closest(stem);
+}
+
+bool Player::stageMotionActive(Uint32 now) const {
+    return std::any_of(stage.begin(), stage.end(), [now](const Sprite& sprite) {
+        if (sprite.leaving) return now - sprite.leaveAt < stageTweenMs;
+        return (sprite.entering || sprite.x != sprite.fromX) && now - sprite.transitionAt < stageTweenMs;
+    });
+}
+
+void Player::syncStage(const json& entries, size_t eventIndex) {
     std::vector<Sprite> next;
     for (const auto& entry : entries) {
         Sprite wanted;
         wanted.name = entry.value("char", "");
-        wanted.texKey = "spr_" + wanted.name + "_" + std::to_string(entry.value("expr", 0));
+        const std::string requested = "spr_" + wanted.name + "_" + std::to_string(entry.value("expr", 0));
+        wanted.texKey = resolveSpriteKey(requested);
+        if (wanted.texKey != requested && reportedSprites.insert(requested).second) {
+            const std::string detail = requested + " -> " + (wanted.texKey.empty() ? "(none)" : wanted.texKey);
+            if (wanted.texKey.empty()) logStoryIssue("missing sprite", eventIndex, detail);
+            else logStoryIssue("sprite fallback", eventIndex, detail);
+        }
+        if (wanted.texKey.empty()) continue;
         wanted.remote = entry.value("remote", false);
         wanted.stealth = entry.value("effect", "") == "stealth";
-        if (assetPath(wanted.texKey).empty()) continue;
         auto old = std::find_if(stage.begin(), stage.end(), [&](const Sprite& sprite) {
             return !sprite.leaving && sprite.name == wanted.name && sprite.texKey == wanted.texKey;
         });
@@ -630,7 +847,7 @@ void Player::syncStage(const json& entries) {
                 old.leaving = true;
                 old.leaveAt = now;
                 next.push_back(old);
-            } else if (now - old.leaveAt < 200) {
+            } else if (now - old.leaveAt < stageTweenMs) {
                 // Do not restart the leave timer at every rapidly-advanced
                 // line; that caused replaced sprites to jump back on screen.
                 next.push_back(old);
@@ -720,20 +937,32 @@ void Player::playSfx(const std::string& id) {
     if (path.empty()) return;
     auto hit = sfxCache.find(path);
     const bool cached = hit != sfxCache.end();
+    const auto at = gflvnlog::milliseconds();
+    bool prefetched = false;
+    uint64_t waitMs = 0;
     if (!cached) {
         std::vector<uint8_t> warmed;
-        Mix_Chunk* chunk = sfxAhead.take(path, warmed) ? decodeSfx(warmed) : loadSfx(path);
-        if (!chunk) { SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "sfx %s: %s", path.c_str(), Mix_GetError()); return; }
+        prefetched = sfxAhead.take(path, warmed);
+        waitMs = gflvnlog::milliseconds() - at;
+        Mix_Chunk* chunk = nullptr;
+        if (prefetched) chunk = decodeSfx(warmed);
+        else chunk = loadSfx(path);
+        if (!chunk) { gflvnlog::Line("WARN") << "WARN sfx " << path << ": " << Mix_GetError(); return; }
         Mix_VolumeChunk(chunk, MIX_MAX_VOLUME / 2);
         hit = sfxCache.emplace(path, SfxEntry{chunk, 0}).first;
         sfxBytes += chunk->alen;
     }
     hit->second.used = ++sfxUse;
+    const auto loadMs = gflvnlog::milliseconds() - at;
     Mix_PlayChannel(-1, hit->second.chunk, 0);
     trimSfx();
+    if (profileAssets || loadMs >= 50)
+        gflvnlog::Line("INFO") << "sfx-load id=" << id << " cached=" << cached << " prefetched=" << prefetched
+                             << " wait_ms=" << waitMs << " ms=" << loadMs << " cache_bytes=" << sfxBytes;
 }
 
 void Player::stopMusic() {
+    titleMusicAttempted = false;
     if (!audioReady) return;
     Mix_HaltMusic();
     if (curMusic) {
@@ -775,6 +1004,41 @@ void Player::warmStoryAudio(size_t pc, int branch) {
     }
 }
 
+bool Player::playStartupMusic(const char* filename, int loops) {
+    if (!audioReady || curMusic) return false;
+    const auto path = mediaRoot() + "/startup/" + filename;
+    SDL_RWops* file = SDL_RWFromFile(path.c_str(), "rb");
+    if (!file) return false;
+    const Sint64 size = SDL_RWsize(file);
+    if (size <= 0 || size > 8 * 1024 * 1024) {
+        SDL_RWclose(file);
+        return false;
+    }
+    musicBuffer.resize(static_cast<size_t>(size));
+    const bool complete = SDL_RWread(file, musicBuffer.data(), 1, musicBuffer.size()) == musicBuffer.size();
+    SDL_RWclose(file);
+    if (complete) {
+        if (auto* stream = SDL_RWFromConstMem(musicBuffer.data(), static_cast<int>(size)))
+            curMusic = Mix_LoadMUS_RW(stream, 1);
+    }
+    if (curMusic) {
+        Mix_VolumeMusic(MIX_MAX_VOLUME / 2);
+        if (Mix_PlayMusic(curMusic, loops) == 0) return true;
+    }
+    SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Cannot play startup track %s: %s", filename, Mix_GetError());
+    stopMusic();
+    return false;
+}
+
+void Player::startTitleMusic() {
+    if (titleMusicAttempted || !audioReady || curMusic) return;
+    const auto musicAt = gflvnlog::milliseconds();
+    const bool loaded = playStartupMusic("title.ogg", -1);
+    gflvnlog::Line("INFO") << "title-music loaded=" << loaded
+                         << " ms=" << gflvnlog::milliseconds() - musicAt;
+    titleMusicAttempted = true;
+}
+
 void Player::playMusic(const std::string& id) {
     if (!audioReady) return;
     if (id == "bgm_BGM_Pause" || id == "bgm_BGM_PAUSE") {
@@ -787,24 +1051,53 @@ void Player::playMusic(const std::string& id) {
     }
     std::string path = assetPath(id);
     if (path.empty()) return;
+    const auto musicAt = gflvnlog::milliseconds();
+    gflvnlog::Line("INFO") << "music-begin id=" << id;
     stopMusic();
+    bool prefetched = false;
+    uint64_t readMs = 0, decodeMs = 0;
     if (path.rfind("@pack:", 0) == 0) {
-        if (!musicAhead.take(path, musicBuffer))
-            musicBuffer = readPackedAudio(path, 128 * 1024 * 1024ULL);
+        const auto readAt = gflvnlog::milliseconds();
+        prefetched = musicAhead.take(path, musicBuffer);
+        if (!prefetched) musicBuffer = readPackedAudio(path, 128 * 1024 * 1024ULL);
+        const auto decodeAt = gflvnlog::milliseconds();
+        readMs = decodeAt - readAt;
         if (!musicBuffer.empty()) {
             SDL_RWops* memory = SDL_RWFromConstMem(musicBuffer.data(), static_cast<int>(musicBuffer.size()));
             if (memory) curMusic = Mix_LoadMUS_RW(memory, 1);
         }
+        decodeMs = gflvnlog::milliseconds() - decodeAt;
     } else {
+        const auto decodeAt = gflvnlog::milliseconds();
         curMusic = Mix_LoadMUS(path.c_str());
+        decodeMs = gflvnlog::milliseconds() - decodeAt;
     }
     if (curMusic) {
-        Mix_VolumeMusic(MIX_MAX_VOLUME / 2);
+        Mix_VolumeMusic(MIX_MAX_VOLUME / 2); // gfStory-en uses volume = 0.5
         Mix_PlayMusic(curMusic, -1);
-    } else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "music %s: %s", path.c_str(), Mix_GetError());
+    }
+    else gflvnlog::Line("WARN") << "WARN: music " << path << ": " << Mix_GetError() << "\n";
+    gflvnlog::Line("INFO") << "music-ready id=" << id << " loaded=" << bool(curMusic)
+                         << " prefetched=" << prefetched << " read_ms=" << readMs
+                         << " decode_ms=" << decodeMs << " ms=" << gflvnlog::milliseconds() - musicAt;
+}
+
+void Player::drawSceneLoading() {
+    // Present on the main thread before the synchronous scene preparation.
+    // The next story (or menu) frame replaces this screen without a timer.
+    SDL_SetRenderDrawColor(ren, 51, 53, 56, 255);
+    SDL_RenderClear(ren);
+    if (const Tex* label = getTextTexture(tr("Loading story…", u8"正在加载剧情…"),
+                                          nameFont, SDL_Color{245, 245, 245, 255})) {
+        const SDL_Rect dst{(SCREEN_W - label->w) / 2, (SCREEN_H - label->h) / 2,
+                           label->w, label->h};
+        SDL_RenderCopy(ren, label->tex, nullptr, &dst);
+    }
+    SDL_RenderPresent(ren);
 }
 
 void Player::drawAll(int sayPage, const json* sayEv) {
+    const auto drawAt = gflvnlog::milliseconds();
     // screen shake offset
     int ox = 0, oy = 0;
     if (shakeUntil > SDL_GetTicks()) {
@@ -829,15 +1122,11 @@ void Player::drawAll(int sayPage, const json* sayEv) {
     // and 200 ms ease transition with a 20 px entering offset.
     for (auto& sp : stage) {
         Tex* t = getTex(sp.texKey);
-        if (!t->tex) { sp.entering = false; sp.fromX = sp.x; continue; }
+        if (!t->tex) continue;
         Uint32 now = SDL_GetTicks();
-        float elapsed = std::min(1.0f, (now - sp.transitionAt) / 200.0f);
-        if (elapsed >= 1.f) {
-            sp.entering = false;
-            sp.fromX = sp.x;
-        }
+        float elapsed = std::min(1.0f, (now - sp.transitionAt) / float(stageTweenMs));
         float eased = 1.0f - (1.0f - elapsed) * (1.0f - elapsed);
-        float leaveElapsed = sp.leaving ? std::min(1.0f, (now - sp.leaveAt) / 200.0f) : 0.0f;
+        float leaveElapsed = sp.leaving ? std::min(1.0f, (now - sp.leaveAt) / float(stageTweenMs)) : 0.0f;
         float leaveEased = 1.0f - (1.0f - leaveElapsed) * (1.0f - leaveElapsed);
         float center = sp.fromX + (sp.x - sp.fromX) * eased;
         float scale = (float)SCREEN_H / t->h;
@@ -938,6 +1227,7 @@ void Player::drawAll(int sayPage, const json* sayEv) {
         }
         SDL_SetTextureAlphaMod(t->tex, 255);
         SDL_SetTextureColorMod(t->tex, 255, 255, 255);
+        if (elapsed >= 1.0f) sp.entering = false;
     }
     stage.erase(std::remove_if(stage.begin(), stage.end(), [](const Sprite& sp) {
         return sp.leaving && SDL_GetTicks() - sp.leaveAt >= 200;
@@ -1004,20 +1294,144 @@ void Player::drawAll(int sayPage, const json* sayEv) {
     }
     // Fixed gfStory-en dialog: 42em wide, 2em from bottom, 24px name rail,
     // 5em text viewport. Typewriter timing is handled by the event loop.
+    const auto uiAt = gflvnlog::milliseconds();
     if (!storyUiHidden && sayEv && sayEv != (const json*)1) {
         const auto& ev = *sayEv;
-        std::string name = ev.value("name", "");
-        const auto& pages = ev["text"];
-        int page = std::min(sayPage, (int)pages.size() - 1);
-        std::string text = pages[page].get<std::string>();
-        drawDialog(name, text, visibleChars, textAnimating);
+        const auto* pages = dialoguePages(ev);
+        if (pages && !pages->empty()) {
+            std::string name = ev.value("name", "");
+            int page = std::clamp(sayPage, 0, (int)pages->size() - 1);
+            std::string text = (*pages)[page].get<std::string>();
+            drawDialog(name, text, visibleChars, textAnimating);
+        }
     }
     if (choiceEv) drawChoices();
     if (!storyUiHidden && !showLog && !showScript) drawToolbar();
     if (showLog) drawHistory();
     if (showScript) drawScript();
+    if (showLog || showScript) {
+        drawButtonHints({{HintButton::Dpad, tr("Scroll", u8"滚动")},
+                         {HintButton::Circle, tr("Close", u8"关闭")}});
+    } else if (!storyUiHidden) {
+        if (choiceEv) {
+            drawButtonHints({{HintButton::Dpad, tr("Select", u8"选择")},
+                             {HintButton::Cross, tr("Confirm", u8"确认")},
+                             {HintButton::Start, tr("Menu", u8"返回菜单")}});
+        } else if (sayEv && sayEv != (const json*)1) {
+            drawButtonHints({{HintButton::Cross, tr("Continue", u8"继续")},
+                             {HintButton::Square, tr("History", u8"回顾")},
+                             {HintButton::Triangle, tr("Auto", u8"自动")},
+                             {HintButton::Circle, tr("Hide UI", u8"隐藏界面")},
+                             {HintButton::Start, tr("Menu", u8"返回菜单")}});
+        }
+    }
+    const auto presentAt = gflvnlog::milliseconds();
     SDL_RenderPresent(ren);
+    const auto presentedAt = gflvnlog::milliseconds();
+    const auto trimAt = presentedAt;
     trimImages();
+    const auto doneAt = gflvnlog::milliseconds();
+    if (reportSlow(doneAt, drawAt, lastSlowFrame)) {
+        gflvnlog::Line("INFO") << "story-slow-frame scene=" << currentSceneId
+                             << " page=" << sayPage + 1 << " draw_ms=" << presentAt - drawAt
+                             << " stage_ms=" << uiAt - drawAt << " ui_ms=" << presentAt - uiAt
+                             << " present_ms=" << presentedAt - presentAt
+                             << " trim_ms=" << doneAt - trimAt;
+    }
+    if (firstSceneFramePending) {
+        firstSceneFramePending = false;
+        gflvnlog::Line("INFO") << "first-story-frame scene=" << currentSceneId
+                             << " total_ms=" << presentedAt - sceneLoadStarted;
+    }
+}
+
+void Player::drawButtonHints(std::initializer_list<ButtonHint> hints, int x) {
+    // Draw only a small foreground strip. No extra render target or image I/O.
+    constexpr int height = 22, y = SCREEN_H - height - 2, gap = 12, padding = 8;
+    constexpr SDL_Color ink{237, 241, 243, 255};
+    struct Item { HintButton button; Tex text; int iconW; };
+    Item items[5]; // The dialogue footer has the most hints.
+    int count = 0, width = 2 * padding;
+    for (const auto& hint : hints) {
+        if (!hint.label || count == 5) continue;
+        const Tex* text = getTextTexture(hint.label, uiFont, ink);
+        if (!text) continue;
+        const int iconW = hint.button == HintButton::Start ? 39 : 18;
+        if (count) width += gap;
+        width += iconW + 5 + text->w;
+        items[count++] = {hint.button, *text, iconW};
+    }
+    if (!count) return;
+    const Tex* start = nullptr;
+    for (int i = 0; i < count; ++i) {
+        if (items[i].button == HintButton::Start) {
+            start = getTextTexture("START", uiFont, ink);
+            break;
+        }
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    const SDL_Rect strip{x, y, width, height};
+    SDL_SetRenderDrawColor(ren, 15, 20, 27, 224);
+    SDL_RenderFillRect(ren, &strip);
+    SDL_SetRenderDrawColor(ren, 175, 190, 200, 130);
+    SDL_RenderDrawRect(ren, &strip);
+    x += padding;
+    SDL_SetRenderDrawColor(ren, ink.r, ink.g, ink.b, ink.a);
+    for (int i = 0; i < count; ++i) {
+        const auto& item = items[i];
+        const int cx = x + item.iconW / 2, cy = y + height / 2;
+        const auto outline = [&](std::initializer_list<SDL_Point> offsets) {
+            SDL_Point points[13];
+            int n = 0;
+            for (const auto& p : offsets) points[n++] = {cx + p.x, cy + p.y};
+            SDL_RenderDrawLines(ren, points, n);
+        };
+        const auto ring = [&](int r) {
+            const int k = r / 2;
+            outline({{-k,-r}, {k,-r}, {r,-k}, {r,k}, {k,r}, {-k,r}, {-r,k}, {-r,-k}, {-k,-r}});
+        };
+        switch (item.button) {
+        case HintButton::Dpad:
+            outline({{-3,-7}, {3,-7}, {3,-3}, {7,-3}, {7,3}, {3,3}, {3,7},
+                     {-3,7}, {-3,3}, {-7,3}, {-7,-3}, {-3,-3}, {-3,-7}});
+            break;
+        case HintButton::Cross:
+            ring(8);
+            outline({{-4,-4}, {4,4}});
+            outline({{4,-4}, {-4,4}});
+            break;
+        case HintButton::Circle:
+            ring(8);
+            ring(4);
+            break;
+        case HintButton::Square:
+            ring(8);
+            outline({{-4,-4}, {4,-4}, {4,4}, {-4,4}, {-4,-4}});
+            break;
+        case HintButton::Triangle:
+            ring(8);
+            outline({{0,-5}, {5,4}, {-5,4}, {0,-5}});
+            break;
+        case HintButton::Start: {
+            const SDL_Rect key{x, cy - 7, item.iconW, 15};
+            SDL_RenderDrawRect(ren, &key);
+            if (start) {
+                const SDL_Rect label{cx - start->w / 2, cy - start->h / 2, start->w, start->h};
+                SDL_RenderCopy(ren, start->tex, nullptr, &label);
+            }
+            break;
+        }
+        case HintButton::Touch: {
+            const SDL_Rect screen{x + 1, cy - 6, item.iconW - 2, 13};
+            SDL_RenderDrawRect(ren, &screen);
+            ring(3);
+            break;
+        }
+        }
+        const SDL_Rect label{x + item.iconW + 5, cy - item.text.h / 2, item.text.w, item.text.h};
+        SDL_RenderCopy(ren, item.text.tex, nullptr, &label);
+        x += item.iconW + 5 + item.text.w + gap;
+    }
 }
 
 void Player::drawChoices() {
@@ -1059,6 +1473,30 @@ void Player::captureShot() {
 std::vector<std::string> Player::wrapText(const std::string& text, int maxW, TTF_Font* face) {
     if (!face) face = font;
     std::vector<std::string> lines;
+    if (containsCjk(text)) {
+        if (face == font) face = cjkFont;
+        if (face == uiFont) face = cjkUiFont;
+        // Most dialogue fragments fit on one line. Avoid shaping every
+        // progressively longer UTF-8 prefix in that case, both at load and draw.
+        int fullWidth = 0;
+        if (TTF_SizeUTF8(face, text.c_str(), &fullWidth, nullptr) == 0 && fullWidth <= maxW)
+            return {text};
+        size_t lineStart = 0;
+        for (size_t at = 0; at < text.size();) {
+            size_t end = at + 1;
+            while (end < text.size() && ((unsigned char)text[end] & 0xc0) == 0x80) ++end;
+            int width = 0;
+            const auto trial = text.substr(lineStart, end - lineStart);
+            TTF_SizeUTF8(face, trial.c_str(), &width, nullptr);
+            if (width > maxW && at > lineStart) {
+                lines.emplace_back(text.substr(lineStart, at - lineStart));
+                lineStart = at;
+            }
+            at = end;
+        }
+        lines.emplace_back(text.substr(lineStart));
+        return lines;
+    }
     std::string cur;
     std::istringstream iss(text);
     std::string word;
@@ -1071,6 +1509,62 @@ std::vector<std::string> Player::wrapText(const std::string& text, int maxW, TTF
     }
     lines.push_back(cur);
     return lines;
+}
+
+const json* Player::dialoguePages(const json& ev) const {
+    const auto it = ev.find("text");
+    return it == ev.end() || !it->is_array() ? nullptr : &*it;
+}
+
+int Player::dialogueBodyLineCapacity(TTF_Font* face) const {
+    return std::max(1, (dialogueBodyBottom - dialogueBodyTop) / std::max(1, TTF_FontLineSkip(face)));
+}
+
+void Player::logStoryIssue(const char* issue, size_t eventIndex, const std::string& detail) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s scene=%s event=%u %s",
+                issue, currentSceneId.c_str(), unsigned(eventIndex), detail.c_str());
+}
+
+json Player::paginateDialogue(const json& event) {
+    json pages = json::array();
+    if (const auto* original = dialoguePages(event)) for (const auto& item : *original) {
+        if (!item.is_string()) continue;
+        const std::string& raw = item.get_ref<const std::string&>();
+        const std::string plain = displayText(raw);
+        if (plain.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        auto* face = markupFont(raw);
+        const auto lines = wrapText(plain, dialogueBodyWidth, face);
+        const size_t maxLines = size_t(dialogueBodyLineCapacity(face));
+        if (lines.size() <= maxLines) { pages.push_back(item); continue; }
+        std::string markup;
+        for (const char* prefix : {"<color=", "<size="}) {
+            const size_t a = raw.find(prefix), b = raw.find('>', a);
+            if (a != std::string::npos && b != std::string::npos) markup += raw.substr(a, b - a + 1);
+        }
+        const bool cjk = containsCjk(plain);
+        for (size_t i = 0; i < lines.size(); i += maxLines) {
+            std::string page = markup;
+            for (size_t j = i; j < std::min(lines.size(), i + maxLines); ++j) {
+                if (j != i && !cjk) page += ' ';
+                page += lines[j];
+            }
+            pages.push_back(std::move(page));
+        }
+    }
+    return pages;
+}
+
+void Player::prepareDialogueEvent(size_t index) {
+    if (preparedDialogue[index]) return;
+    auto& event = scene["events"][index];
+    const auto at = gflvnlog::milliseconds();
+    event["text"] = paginateDialogue(event);
+    preparedDialogue[index] = true;
+    const auto now = gflvnlog::milliseconds();
+    if (reportSlow(now, at, lastSlowPagination))
+        gflvnlog::Line("INFO") << "dialogue-paginate-slow scene=" << currentSceneId
+                             << " event=" << index << " pages=" << event["text"].size()
+                             << " ms=" << now - at;
 }
 
 int Player::utf8Length(const std::string& text) const {
@@ -1159,10 +1653,17 @@ Tex* Player::getTextTexture(const std::string& text, TTF_Font* face, SDL_Color c
         textAge.splice(textAge.begin(), textAge, hit->second.age);
         return &hit->second.image;
     }
+    const auto rasterAt = gflvnlog::milliseconds();
     SDL_Surface* surf = TTF_RenderUTF8_Blended(face, text.c_str(), color);
+    const auto uploadAt = gflvnlog::milliseconds();
     if (!surf) return nullptr;
     Tex image{SDL_CreateTextureFromSurface(ren, surf), surf->w, surf->h};
     SDL_FreeSurface(surf);
+    const auto now = gflvnlog::milliseconds();
+    if (reportSlow(now, rasterAt, lastSlowRaster))
+        gflvnlog::Line("INFO") << "text-raster-slow scene=" << currentSceneId
+                             << " chars=" << utf8Length(text) << " raster_ms=" << uploadAt - rasterAt
+                             << " upload_ms=" << now - uploadAt << " ok=" << bool(image.tex);
     if (!image.tex) return nullptr;
     const size_t bytes = size_t(image.w) * image.h * 4;
     while (!textAge.empty() && (textBytes + bytes > 2u * 1024u * 1024u || textCache.size() >= 128)) {
@@ -1266,14 +1767,15 @@ void Player::drawDialog(const std::string& name, const std::string& fullText,
         const auto displayed = displayText(fullText);
         layoutFace = markupFont(fullText);
         layoutColor = markupColor(fullText);
-        layoutLines = wrapText(displayed, 630, layoutFace);
+        layoutLines = wrapText(displayed, dialogueBodyWidth, layoutFace);
         layoutLineHeight = TTF_FontLineSkip(layoutFace);
+        layoutWrapGap = containsCjk(displayed) ? 0 : 1;
         layoutLineChars.clear();
         for (const auto& line : layoutLines) layoutLineChars.push_back(utf8Length(line));
     }
-    int ty = by + 37;
+    int ty = by + dialogueBodyTop;
     int consumed = 0;
-    const auto lineCount = std::min(layoutLines.size(), size_t(85 / layoutLineHeight));
+    const auto lineCount = std::min(layoutLines.size(), size_t(dialogueBodyLineCapacity(layoutFace)));
     for (size_t i = 0; i < lineCount; ++i) {
         const int lineChars = layoutLineChars[i];
         const int lineVisible = std::clamp(visible - consumed, 0, lineChars);
@@ -1281,7 +1783,7 @@ void Player::drawDialog(const std::string& name, const std::string& fullText,
             drawText(layoutLines[i], layoutFace, layoutColor, contentX + 21, ty);
         else if (lineVisible > 0)
             drawTextPrefix(layoutLines[i], lineVisible, layoutFace, layoutColor, contentX + 21, ty);
-        consumed += lineChars + 1;
+        consumed += lineChars + layoutWrapGap;
         ty += layoutLineHeight;
     }
 
@@ -1301,16 +1803,21 @@ void Player::drawToolbar() {
     static const SDL_Rect btns[4] = {
         { 19, 8, 45, 45 }, { 80, 8, 45, 45 }, { 141, 8, 45, 45 }, { 202, 8, 45, 45 }
     };
-    static const char* labels[4] = { "Menu", "Script", "Log", "Auto" };
+    const char* labels[] = {tr("Menu", u8"菜单"), tr("Script", u8"剧本"),
+                            tr("Log", u8"回顾"), tr("Auto", u8"自动")};
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     for (int i = 0; i < 4; i++) {
         const SDL_Rect& b = btns[i];
         bool active = (i == 1 && showScript) || (i == 2 && showLog) || (i == 3 && autoMode);
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 0); // transparent CSS background
+        SDL_SetRenderDrawColor(ren, active ? 57 : 16, active ? 44 : 22, active ? 27 : 30, 223);
         SDL_RenderFillRect(ren, &b);
-        SDL_SetRenderDrawColor(ren, active ? 255 : 255, active ? 165 : 255, active ? 0 : 255, 136);
+        SDL_SetRenderDrawColor(ren, active ? 248 : 151, active ? 195 : 168, active ? 100 : 184, 160);
         SDL_RenderDrawRect(ren, &b);
-        SDL_SetRenderDrawColor(ren, 235, 235, 235, 230);
+        if (active) {
+            SDL_Rect accent{b.x + 1, b.y + b.h - 3, b.w - 2, 2};
+            SDL_RenderFillRect(ren, &accent);
+        }
+        SDL_SetRenderDrawColor(ren, 231, 238, 244, 239);
         float cx = b.x + 15.0f, cy = b.y + 15.0f;
         if (i == 0) {                      // hamburger
             for (int k = -1; k <= 1; k++) {
@@ -1335,10 +1842,11 @@ void Player::drawToolbar() {
                 SDL_RenderDrawLine(ren, (int)cx - 4, (int)cy + dy, (int)cx - 4 + w, (int)cy + dy);
             }
         }
-        const auto* label = getTextTexture(labels[i], uiFont, active ? SDL_Color{255,165,0,255} : SDL_Color{255,255,255,255});
-        if (!label) continue;
-        SDL_Rect r{ b.x + b.w - label->w - 3, b.y + b.h - label->h, label->w, label->h };
-        SDL_RenderCopy(ren, label->tex, nullptr, &r);
+        if (const Tex* image = getTextTexture(labels[i], uiFont,
+                active ? SDL_Color{255,224,165,255} : SDL_Color{237,241,243,255})) {
+            SDL_Rect dst{b.x + b.w - image->w - 3, b.y + b.h - image->h, image->w, image->h};
+            SDL_RenderCopy(ren, image->tex, nullptr, &dst);
+        }
     }
     if (autoMode) {
         drawText("X" + std::to_string(autoSpeed), uiFont, SDL_Color{255,255,255,180}, 263, 1);
@@ -1397,21 +1905,28 @@ void Player::drawScript() {
     SDL_RenderFillRect(ren, &body);
     SDL_SetRenderDrawColor(ren, 204, 204, 204, 180);
     SDL_RenderDrawRect(ren, &body);
-    drawText("Script", cjkNameFont, SDL_Color{255,255,255,255}, bx + 20, by + 13);
-    drawText("Up/Down: scroll   Circle: close", uiFont,
-             SDL_Color{160,160,168,255}, bx + boxW - 230, by + 18);
+    drawText(tr("Script", u8"剧本"), cjkNameFont, SDL_Color{255,255,255,255}, bx + 20, by + 13);
 
-    std::vector<std::pair<std::string, bool>> lines;
-    for (const auto& ev : scene.value("events", json::array())) {
-        if (ev.value("t", "") != "say") continue;
-        std::string name = ev.value("name", "");
-        if (!name.empty()) lines.push_back({name, true});
-        for (const auto& page : ev.value("text", json::array())) {
-            for (const auto& wrapped : wrapText(displayText(page.get<std::string>()), boxW - 42, cjkFont))
-                lines.push_back({wrapped, false});
+    if (!scriptLinesReady) {
+        const auto& events = scene["events"];
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto& ev = events[i];
+            if (ev.value("t", "") != "say") continue;
+            std::string name = ev.value("name", "");
+            if (!name.empty()) scriptLines.push_back({std::move(name), true});
+            json uncached;
+            const json* pages = nullptr;
+            if (preparedDialogue[i]) pages = dialoguePages(ev);
+            else { uncached = paginateDialogue(ev); pages = &uncached; }
+            if (pages) for (const auto& page : *pages) {
+                for (auto& wrapped : wrapText(displayText(page.get_ref<const std::string&>()), boxW - 42, cjkFont))
+                    scriptLines.push_back({std::move(wrapped), false});
+            }
+            scriptLines.push_back({"", false});
         }
-        lines.push_back({"", false});
+        scriptLinesReady = true;
     }
+    const auto& lines = scriptLines;
     const int lineH = TTF_FontLineSkip(cjkFont) + 2;
     const int rows = std::max(1, (boxH - 58) / lineH);
     const int maxScroll = std::max(0, (int)lines.size() - rows);
@@ -1452,7 +1967,7 @@ void Player::loadProgress() {
         for (const auto& id : data.value("started", json::array())) startedScenes.insert(id.get<std::string>());
         for (const auto& id : data.value("read", json::array())) readScenes.insert(id.get<std::string>());
     } catch (const std::exception& e) {
-        std::cerr << "WARN invalid progress file: " << e.what() << "\n";
+        gflvnlog::Line("WARN") << "WARN invalid progress file: " << e.what() << "\n";
     }
 }
 
@@ -1485,7 +2000,7 @@ void Player::toggleRead(const std::vector<std::string>& scenes) {
     saveProgress();
 }
 
-void Player::setup() {
+void Player::setup(json verifiedIndex) {
 #ifdef GFLVN_VITA
     // The rear panel has no function in this VN. Disable it at the SDL Vita
     // backend before touch initialization, and prevent one front tap from
@@ -1501,14 +2016,15 @@ void Player::setup() {
     SceAppUtilBootParam appUtilBoot{};
     const int appUtilResult = sceAppUtilInit(&appUtilInit, &appUtilBoot);
     if (appUtilResult < 0)
-        std::cerr << "WARN: sceAppUtilInit failed: " << appUtilResult << "\n";
+        gflvnlog::Line("WARN") << "WARN: sceAppUtilInit failed: " << appUtilResult << "\n";
     SceCommonDialogConfigParam dialogConfig;
     sceCommonDialogConfigParamInit(&dialogConfig);
     const int dialogResult = sceCommonDialogSetConfigParam(&dialogConfig);
     if (dialogResult < 0)
-        std::cerr << "WARN: sceCommonDialogSetConfigParam failed: " << dialogResult << "\n";
+        gflvnlog::Line("WARN") << "WARN: sceCommonDialogSetConfigParam failed: " << dialogResult << "\n";
 #endif
     CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) == 0, "SDL_Init");
+    SDL_StopTextInput();
     // Character atlases are normally 1024/2048 px square and are reduced to
     // Vita's 544 px height. SDL's nearest-neighbour default made their edges
     // visibly blocky despite the high-resolution source artwork.
@@ -1520,17 +2036,21 @@ void Player::setup() {
     // 4096 samples (~93 ms at 44.1 kHz) absorbs short Vita PNG decode spikes
     // without making this non-interactive VN feel laggy.
     audioReady = Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 4096) == 0;
-    if (!audioReady) std::cerr << "WARN: audio disabled: " << Mix_GetError() << "\n";
+    if (!audioReady) gflvnlog::Line("WARN") << "WARN: audio disabled: " << Mix_GetError() << "\n";
     CHECK(TTF_Init() == 0, "ttf");
-    latinFonts.buffer();
-    cjkFonts.buffer();
-    profileAssets = SDL_getenv("GFLVN_PROFILE_ASSETS") != nullptr;
+    const auto fontsAt = gflvnlog::milliseconds();
+    const bool latinBuffered = latinFonts.buffer();
+    const bool cjkBuffered = cjkFonts.buffer();
     font = latinFonts.open(20);
     nameFont = latinFonts.open(21);
     uiFont = latinFonts.open(12);
     cjkFont = cjkFonts.open(20);
     cjkNameFont = cjkFonts.open(21);
     cjkUiFont = cjkFonts.open(12);
+    gflvnlog::Line("INFO") << "font-source latin=" << (latinBuffered ? "memory" : "file")
+                         << " cjk=" << (cjkBuffered ? "memory" : "file")
+                         << " bytes=" << latinFonts.bufferedBytes() + cjkFonts.bufferedBytes()
+                         << " ms=" << gflvnlog::milliseconds() - fontsAt;
     CHECK(font && nameFont && uiFont && cjkFont && cjkNameFont && cjkUiFont, "font load");
 #ifdef GFLVN_VITA
     SDL_GameControllerOpen(0);   // vita buttons arrive as controller events
@@ -1538,15 +2058,31 @@ void Player::setup() {
     // app0: file access is reliable after SDL and the Vita modules are fully
     // initialized. The bootstrap manifest/fonts stay loose; story and media
     // are loaded through the seekable pack from here onwards.
-    loadPackIndex();
+    loadPackIndex(std::move(verifiedIndex));
     autoAdvance = SDL_getenv("GFLVN_AUTO") != nullptr;
+    profileAssets = SDL_getenv("GFLVN_PROFILE_ASSETS") != nullptr;
+#ifdef GFLVN_VITA
+    profileAssets = profileAssets || bool(std::ifstream(std::string(vitaData) + "/profile-assets"));
+#endif
+#ifdef GFLVN_VITA_BC
+    SDL_RendererInfo rendererInfo{};
+    if (!SDL_getenv("GFLVN_DISABLE_BC") && !std::ifstream(std::string(vitaData) + "/disable-bc") &&
+            SDL_GetRendererInfo(ren, &rendererInfo) == 0) {
+        bool bc1 = false, bc3 = false;
+        for (Uint32 i = 0; i < rendererInfo.num_texture_formats; ++i) {
+            bc1 |= rendererInfo.texture_formats[i] == SDL_FOURCC('G','B','C','1');
+            bc3 |= rendererInfo.texture_formats[i] == SDL_FOURCC('G','B','C','3');
+        }
+        nativeBc = bc1 && bc3;
+    }
+#endif
     if (!autoAdvance) {
 #ifdef GFLVN_VITA
         // SDL_GetPrefPath is not implemented consistently by Vita SDL builds
         // (Vita3K can return no path at all).  Use the conventional per-title
         // ux0 data directory so read/started state survives app restarts on
         // both real hardware and the emulator.
-        const std::string saveDir = "ux0:data/GFLVN0001";
+        const std::string saveDir = vitaData;
         sceIoMkdir(saveDir.c_str(), 0777); // EEXIST is harmless
         progressPath = saveDir + "/progress.json";
         loadProgress();
@@ -1562,6 +2098,7 @@ void Player::setup() {
 }
 
 int Player::run() {
+    const auto playAt = gflvnlog::milliseconds();
 
     const auto& events = scene["events"];
     size_t pc = 0;
@@ -1570,7 +2107,6 @@ int Player::run() {
     bool running = true;
     int rc = 0;
     int activeBranch = 0;
-
     // Present can already wait for vsync. Include rendering in the time budget
     // and service input even during scripted holds and fades.
     auto transition = [&](Uint32 duration, auto frame) {
@@ -1606,13 +2142,9 @@ int Player::run() {
         blackAlpha = 0;
     };
 
-    // A final redraw must land after the 200 ms tween, even on a short
-    // line or a choice with no input events.
-    auto stageMoving = [&]() {
-        return std::any_of(stage.begin(), stage.end(), [](const Sprite& sp) {
-            return sp.leaving || sp.entering || sp.x != sp.fromX;
-        });
-    };
+    uint64_t lastSlowEvent = 0;
+    if (!events.empty() && events[0].value("t", "") == "start") warmStoryAudio(pc, activeBranch);
+
     while (running && pc < events.size()) {
         const auto& ev = events[pc];
         std::string t = ev.value("t", "");
@@ -1620,8 +2152,9 @@ int Player::run() {
             pc++;
             continue;
         }
-        if (t == "start") { warmStoryAudio(pc, activeBranch); pc++; continue; }
+        if (t == "start") { pc++; continue; }
         if (t == "end") break;
+        const auto eventAt = gflvnlog::milliseconds();
 
         if (t == "bg") {
             int delayMs = ev.value("delay_ms", 0);
@@ -1696,10 +2229,17 @@ int Player::run() {
                 snowOn = sparksOn = flamesOn = false;
             }
         } else if (t == "say") {
-            if (ev.contains("stage")) syncStage(ev["stage"]);
+            prepareDialogueEvent(pc);
+            if (ev.contains("stage")) syncStage(ev["stage"], pc);
+            const auto* pages = dialoguePages(ev);
+            if (!pages || pages->empty()) {
+                logStoryIssue("empty dialogue", pc);
+                ++pc;
+                continue;
+            }
             sayEv = &ev; sayPage = 0; visibleChars = 0; textAnimating = true;
         } else if (t == "choice") {
-            if (ev.contains("stage")) syncStage(ev["stage"]);
+            if (ev.contains("stage")) syncStage(ev["stage"], pc);
             storyUiHidden = false;
             choiceEv = &ev;
             choiceIndex = 0;
@@ -1709,6 +2249,12 @@ int Player::run() {
         // a text or selection boundary. Do the same: never present transient
         // show/hide states between two user-visible lines.
         if (t == "say" || t == "choice") drawAll(sayPage, sayEv);
+        const auto eventDoneAt = gflvnlog::milliseconds();
+        if (reportSlow(eventDoneAt, eventAt, lastSlowEvent)) {
+            gflvnlog::Line("INFO") << "story-slow-event scene=" << currentSceneId << " event=" << pc
+                                 << " type=" << t << " detail=" << ev.value(t == "effect" ? "kind" : "id", "")
+                                 << " delay_ms=" << ev.value("delay_ms", 0) << " ms=" << eventDoneAt - eventAt;
+        }
 
         if (t == "say" && SDL_getenv("GFLVN_SHOT_CALL_AT") &&
             std::any_of(stage.begin(), stage.end(), [](const Sprite& s){ return s.remote && !s.leaving; })) {
@@ -1726,6 +2272,7 @@ int Player::run() {
                 activeBranch = 1;
                 chosen = true;
             }
+            bool wasStageMoving = stageMotionActive(SDL_GetTicks());
             while (!chosen && running) {
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) {
@@ -1756,7 +2303,7 @@ int Player::run() {
                         int row = (my - y0) / 52;
                         if (mx >= (SCREEN_W - std::min((int)(SCREEN_W * .75f), 672)) / 2 &&
                             mx <= (SCREEN_W + std::min((int)(SCREEN_W * .75f), 672)) / 2 &&
-                            row >= 0 && row < count && my - y0 - row * 52 < 42) {
+                            my >= y0 && row >= 0 && row < count && my - y0 - row * 52 < 42) {
                             choiceIndex = row;
                             chosen = true;
                         }
@@ -1765,11 +2312,11 @@ int Player::run() {
                     choiceIndex = std::clamp(choiceIndex, 0, std::max(0, count - 1));
                     drawAll(sayPage, sayEv);
                 }
-                if (!chosen && running) {
-                    const bool moving = stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn;
-                    if (moving) drawAll(sayPage, sayEv);
-                    SDL_Delay(moving ? 16 : 50);
-                }
+                const Uint32 now = SDL_GetTicks();
+                const bool moving = stageMotionActive(now);
+                if (!chosen && running && (moving || wasStageMoving)) drawAll(sayPage, sayEv);
+                wasStageMoving = moving;
+                if (!chosen && running) SDL_Delay(moving ? 16 : 50);
             }
             if (chosen) {
                 activeBranch = choiceIndex + 1;
@@ -1777,13 +2324,18 @@ int Player::run() {
             }
             choiceEv = nullptr;
         } else if (t == "say") {
-            warmStoryAudio(pc, activeBranch);
-            startPrefetch(pc, activeBranch);
             // wait for advance through all pages of this line
             bool lineDone = false;
+            const auto pageLength = [&] {
+                return utf8Length(displayText((*sayEv)["text"][sayPage].get_ref<const std::string&>()));
+            };
+            int pageChars = pageLength();
             autoPageAt = SDL_GetTicks();
             Uint32 charStartedAt = autoPageAt;
             Uint32 lastFrameAt = 0;
+            bool wasStageMoving = stageMotionActive(SDL_GetTicks());
+            warmStoryAudio(pc, activeBranch);
+            startPrefetch(pc, activeBranch);
             while (!lineDone && running) {
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) {
@@ -1871,8 +2423,7 @@ int Player::run() {
                     }
                     if (adv) {
                         if (textAnimating) {
-                            const std::string pageText = displayText((*sayEv)["text"][sayPage].get<std::string>());
-                            visibleChars = utf8Length(pageText);
+                            visibleChars = pageChars;
                             textAnimating = false;
                             autoPageAt = SDL_GetTicks();
                         }
@@ -1881,6 +2432,7 @@ int Player::run() {
                             if (sayPage >= (int)(*sayEv)["text"].size()) lineDone = true;
                             else {
                                 visibleChars = 0;
+                                pageChars = pageLength();
                                 textAnimating = true;
                                 charStartedAt = SDL_GetTicks();
                             }
@@ -1891,12 +2443,13 @@ int Player::run() {
                 }
                 Uint32 now = SDL_GetTicks();
                 if (running && !lineDone && !showLog && !showScript && textAnimating) {
-                    const std::string pageText = displayText((*sayEv)["text"][sayPage].get<std::string>());
-                    int count = utf8Length(pageText);
+                    const int count = pageChars;
+                    const bool animatedScene = stageMotionActive(now) || wasStageMoving ||
+                                               callSessionActive || snowOn || sparksOn || flamesOn;
                     const bool testTypewriter = SDL_getenv("GFLVN_TEST_TYPEWRITER") != nullptr;
                     int nextVisible = autoAdvance && !testTypewriter
                         ? count : std::min(count, (int)((now - charStartedAt) / 42) + 1);
-                    if (nextVisible != visibleChars || now - lastFrameAt >= 33) {
+                    if (nextVisible != visibleChars || (animatedScene && now - lastFrameAt >= 33)) {
                         visibleChars = nextVisible;
                         if (visibleChars >= count) {
                             textAnimating = false;
@@ -1919,27 +2472,29 @@ int Player::run() {
                         lastFrameAt = now;
                     }
                 }
+                const bool stageMoving = stageMotionActive(now);
                 if (running && !lineDone && !showLog && !showScript && !textAnimating &&
-                    (stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn) &&
-                    now - lastFrameAt >= 33) {
+                    ((wasStageMoving && !stageMoving) ||
+                     ((stageMoving || callSessionActive || snowOn || sparksOn || flamesOn) && now - lastFrameAt >= 33))) {
                     drawAll(sayPage, sayEv);
                     lastFrameAt = now;
                 }
                 if (running && !lineDone && !showLog && !showScript && !textAnimating && (autoAdvance || autoMode)) {
-                    const std::string pageText = displayText((*sayEv)["text"][sayPage].get<std::string>());
-                    Uint32 delay = autoAdvance ? 0 : (Uint32)((utf8Length(pageText) / 20.0) * (5000.0 / autoSpeed));
+                    Uint32 delay = autoAdvance ? 0 : (Uint32)((pageChars / 20.0) * (5000.0 / autoSpeed));
                     if (now - autoPageAt >= delay) {
                         sayPage++;
                         if (sayPage >= (int)(*sayEv)["text"].size()) lineDone = true;
                         else {
                             visibleChars = 0;
+                            pageChars = pageLength();
                             textAnimating = true;
                             charStartedAt = now;
                         }
                         if (!lineDone) drawAll(sayPage, sayEv);
                     }
                 }
-                const bool moving = textAnimating || stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn;
+                wasStageMoving = stageMoving;
+                const bool moving = textAnimating || stageMoving || callSessionActive || snowOn || sparksOn || flamesOn;
                 if (!lineDone && running) SDL_Delay(moving ? 16 : 50);
             }
             // record full line in backlog
@@ -1955,8 +2510,8 @@ int Player::run() {
         callSessionActive = false;
         playSfx("se_AVG_tele_disconnect");
     }
-    finishPrefetch();
     finishAudioAhead();
+    finishPrefetch();
     if (rc == 0 && !autoAdvance && !currentSceneId.empty()) {
         startedScenes.insert(currentSceneId);
         readScenes.insert(currentSceneId);
@@ -1968,8 +2523,169 @@ int Player::run() {
     if (audioReady) {
         stopMusic();
     }
-    std::cout << "scene finished\n";
+    logVitaMemory();
+    gflvnlog::Line("INFO") << "scene-end scene=" << currentSceneId << " result=" << rc
+                         << " outcome=" << (rc == -1 ? "quit" : rc == -2 ? "back-to-menu" : "finished")
+                         << " play_ms=" << gflvnlog::milliseconds() - playAt;
     return rc;
+}
+
+bool Player::playStartup() {
+    // Use the same front-touch gate as the story/menu. Consume skip input
+    // here, before any menu selection loop begins.
+    enum class Input { None, Skip, Quit };
+    const auto waitInput = [](int timeout, bool canSkip) {
+        SDL_Event event{};
+        if (!SDL_WaitEventTimeout(&event, timeout)) return Input::None;
+        Input result = Input::None;
+        do {
+            if (event.type == SDL_QUIT) return Input::Quit;
+            if (canSkip && (isFrontFingerDown(event) ||
+                (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) ||
+                (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_ESCAPE) ||
+                (event.type == SDL_CONTROLLERBUTTONDOWN && event.cbutton.button == SDL_CONTROLLER_BUTTON_B)))
+                result = Input::Skip;
+        } while (SDL_PollEvent(&event));
+        return result;
+    };
+    using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
+    using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+    const auto present = [&](SDL_Texture* texture, const SDL_Rect* destination, bool showSkipHint) {
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, texture, nullptr, destination);
+        if (showSkipHint) drawButtonHints({{HintButton::Touch, tr("Touch to skip", u8"触摸跳过")},
+                                          {HintButton::Circle, tr("Skip", u8"跳过")}});
+        SDL_RenderPresent(ren);
+    };
+    const auto directory = mediaRoot() + "/startup/";
+    {
+        Surface image(IMG_Load((directory + "splash.png").c_str()), SDL_FreeSurface);
+        if (image && image->w == SCREEN_W && image->h == SCREEN_H) {
+            Texture still(SDL_CreateTextureFromSurface(ren, image.get()), SDL_DestroyTexture);
+            image.reset();
+            if (still) {
+                SDL_SetTextureBlendMode(still.get(), SDL_BLENDMODE_BLEND);
+                const auto waitSplash = [&](Uint64 duration) {
+                    const Uint64 end = SDL_GetTicks64() + duration;
+                    for (Uint64 now = SDL_GetTicks64(); now < end; now = SDL_GetTicks64()) {
+                        if (waitInput(int(std::min<Uint64>(50, end - now)), false) == Input::Quit)
+                            return false;
+                    }
+                    return true;
+                };
+                const auto fadeSplash = [&](SDL_Texture* texture, Uint64 duration, bool fadeIn) {
+                    const Uint64 start = SDL_GetTicks64();
+                    const Uint64 end = start + duration;
+                    Uint64 nextFrame = start;
+                    // Update only alpha on the original texture, paced at about 30 fps.
+                    while (true) {
+                        const Uint64 now = SDL_GetTicks64();
+                        if (now >= nextFrame) {
+                            const Uint64 elapsed = std::min(now - start, duration);
+                            const auto alpha = Uint8(elapsed * 255 / duration);
+                            SDL_SetTextureAlphaMod(texture, fadeIn ? alpha : Uint8(255 - alpha));
+                            present(texture, nullptr, false);
+                            if (elapsed == duration) return true;
+                            nextFrame = std::min(end, start + (elapsed / 33 + 1) * 33);
+                        }
+                        const Uint64 after = SDL_GetTicks64();
+                        if (waitInput(after < nextFrame ? int(nextFrame - after) : 0, false) == Input::Quit)
+                            return false;
+                    }
+                };
+                if (!fadeSplash(still.get(), 3000, true) || !waitSplash(4000) ||
+                    !fadeSplash(still.get(), 3000, false)) return false;
+            }
+        }
+    }
+    StartupVideo video;
+    const std::string opPath = directory + "op.gfop";
+    if (!std::ifstream(opPath, std::ios::binary)) return true;
+    if (!video.open(opPath)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Invalid startup video, continuing to the title");
+        return true;
+    }
+    const SDL_Rect screen{0, (SCREEN_H - 540) / 2, SCREEN_W, 540};
+    Texture textures[2]{{nullptr, SDL_DestroyTexture}, {nullptr, SDL_DestroyTexture}};
+    const auto upload = [&](Uint32 index, int slot) {
+        Surface frame(video.decode(index), SDL_FreeSurface);
+        if (!frame || frame->w != 640 || frame->h != 360) return false;
+        auto& texture = textures[slot];
+        if (!texture) texture.reset(SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32,
+                                                      SDL_TEXTUREACCESS_STREAMING, 640, 360));
+        if (!texture) return false;
+        void* pixels = nullptr;
+        int pitch = 0;
+        if (SDL_LockTexture(texture.get(), nullptr, &pixels, &pitch) < 0) return false;
+        const int result = SDL_ConvertPixels(640, 360, frame->format->format, frame->pixels, frame->pitch,
+                                             SDL_PIXELFORMAT_RGBA32, pixels, pitch);
+        SDL_UnlockTexture(texture.get());
+        return result == 0;
+    };
+    if (!upload(0, 0)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Cannot decode the first OP frame, continuing to the title");
+        return true;
+    }
+    auto input = waitInput(0, true);
+    if (input != Input::None) return input != Input::Quit;
+    playStartupMusic("op.ogg", 0);
+    const Uint64 started = SDL_GetTicks64();
+    present(textures[0].get(), &screen, true);
+    Uint32 shown = 0;
+    int slot = 0;
+    while (true) {
+        const Uint64 elapsed = SDL_GetTicks64() - started;
+        const auto deadline = video.frameTime(shown + 1);
+        input = waitInput(elapsed >= deadline ? 0 : int(std::min<Uint64>(12, deadline - elapsed)), true);
+        if (input != Input::None) break;
+        const auto target = video.frameAt(SDL_GetTicks64() - started);
+        if (target >= video.count()) break;
+        if (target == shown) continue;
+        slot ^= 1;
+        if (!upload(static_cast<Uint32>(target), slot)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Cannot decode OP frame %u, continuing to the title", unsigned(target));
+            break;
+        }
+        // An input received while decoding still takes effect before a frame is presented.
+        input = waitInput(0, true);
+        if (input != Input::None) break;
+        present(textures[slot].get(), &screen, true);
+        shown = static_cast<Uint32>(target);
+    }
+    stopMusic();
+    if (input == Input::Skip) {
+        SDL_PumpEvents();
+        SDL_FlushEvent(SDL_MOUSEBUTTONDOWN);
+        // Avoid activation of a menu item by a synthetic tap or a second finger
+        // event queued during the hand-off. Do not flush SDL_QUIT.
+        SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
+    }
+    return input != Input::Quit;
+}
+
+const Tex* Player::loadTitleArt() {
+    if (!titleArtChecked) {
+        titleArtChecked = true;
+        SDL_Surface* surface = IMG_Load((mediaRoot() + "/title.jpg").c_str());
+        if (surface) {
+            if (surface->w == SCREEN_W && surface->h == SCREEN_H)
+                titleArt = {SDL_CreateTextureFromSurface(ren, surface), surface->w, surface->h};
+            SDL_FreeSurface(surface);
+        }
+        if (!titleArt.tex) {
+#ifdef GFLVN_VITA
+            const char* cover = "app0:/sce_sys/livearea/contents/bg.png";
+#else
+            const char* cover = "runtime/sce_sys/livearea/contents/bg.png";
+#endif
+            if (SDL_Surface* art = IMG_Load(cover)) {
+                titleArt = {SDL_CreateTextureFromSurface(ren, art), art->w, art->h};
+                SDL_FreeSurface(art);
+            }
+        }
+    }
+    return titleArt.tex ? &titleArt : nullptr;
 }
 
 int Player::pickScene(const std::vector<std::string>& names, const std::string& title,
@@ -1979,12 +2695,71 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                       const std::string& fixedLogo, const std::string& fixedWallpaper,
                       bool allowBack) {
     if (autoAdvance && !names.empty()) return 0;  // CI / smoke test
+    const auto menuAt = gflvnlog::milliseconds();
+    const bool titlePage = !allowBack;
+    const char* page = titlePage ? "title" : "list";
+    int count = static_cast<int>(names.size());
+    std::vector<int> rows;
+    for (int i = 0; i < count; ++i) rows.push_back(i);
+    gflvnlog::Line("INFO") << "menu-open page=" << page << " items=" << count << " title=" << title;
+    if (!SDL_getenv("GFLVN_SHOT_MENU")) startTitleMusic();
     int sel = 0;
-    // gfStory-en uses a left Naive UI drawer: min(80vw, 400px).
-    const int rowH = 40, x0 = 0, w = 400, y0 = 108;
+    const Tex* titleImage = titlePage ? loadTitleArt() : nullptr;
+    const SDL_Rect drawer = titlePage ? SDL_Rect{24, 130, 320, 392} : SDL_Rect{22, 18, 392, 508};
+    const int rowH = titlePage ? 33 : 39;
+    const SDL_Rect searchBox{drawer.x + 16, drawer.y + 59, drawer.w - 32, 27};
+    const int y0 = drawer.y + 92;
+    const int listWidth = drawer.w - 32, listX = drawer.x + 16;
+    const int visibleRows = (drawer.y + drawer.h - 26 - y0) / rowH;
+    constexpr SDL_Color ink{237,241,243,255}, muted{170,180,190,255};
+    constexpr SDL_Color gold{248,195,100,255};
+    MenuSelectionMotion selectionMotion;
+    bool wasAnimating = false;
+    int lastSelection = -1;
+    const auto fill = [&](const SDL_Rect& r, SDL_Color c) {
+        SDL_SetRenderDrawColor(ren, c.r, c.g, c.b, c.a);
+        SDL_RenderFillRect(ren, &r);
+    };
+    const auto outline = [&](const SDL_Rect& r, SDL_Color c) {
+        SDL_SetRenderDrawColor(ren, c.r, c.g, c.b, c.a);
+        SDL_RenderDrawRect(ren, &r);
+    };
     int heldDirection = 0;
     Uint32 nextRepeatAt = 0;
     bool dirty = true;
+    bool firstMenuFramePending = true;
+    const auto confirm = [&](int row) {
+        const int index = rows.at(row);
+        gflvnlog::Line("INFO") << "menu-select page=" << page << " row=" << index + 1
+                             << " title=" << title << " item=" << names[index];
+        return index;
+    };
+    const auto back = [&]() {
+        gflvnlog::Line("INFO") << "menu-back page=" << page << " title=" << title;
+        return -1;
+    };
+    const auto moveSelection = [&](int direction) {
+        if (count < 2) return;
+        const int next = (sel + direction + count) % count;
+        if (std::abs(next - sel) != 1) selectionMotion.reset();
+        sel = next;
+        dirty = true;
+    };
+    const auto beginRepeat = [&](int direction) {
+        moveSelection(direction);
+        heldDirection = direction;
+        nextRepeatAt = SDL_GetTicks() + 320;
+    };
+    // Owned by this menu invocation: returning to another list must not reuse its pixels.
+    using MenuTexture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+    MenuTexture base(nullptr, SDL_DestroyTexture);
+    if (SDL_RenderTargetSupported(ren))
+        base.reset(SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888,
+                                     SDL_TEXTUREACCESS_TARGET, SCREEN_W, SCREEN_H));
+    if (base) SDL_SetTextureBlendMode(base.get(), SDL_BLENDMODE_NONE);
+    bool menuBaseDirty = true;
+    int baseFirst = -1;
+    int previewSelection = count ? 0 : -1;
     bool searchFocused = false;
     std::string query;
     auto closeSearch = [&](bool cancelSystemKeyboard) {
@@ -2002,7 +2777,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         SDL_StopTextInput();
         searchFocused = false;
         heldDirection = 0;
-        dirty = true;
+        menuBaseDirty = dirty = true;
     };
     auto focusSearch = [&]() {
         if (searchFocused) return;
@@ -2010,166 +2785,245 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
 #ifdef GFLVN_VITA
         searchFocused = SDL_IsScreenKeyboardShown(win);
         if (!searchFocused) {
-            std::cerr << "WARN: Vita search keyboard failed to open: " << SDL_GetError() << "\n";
+            gflvnlog::Line("WARN") << "WARN: Vita search keyboard failed to open: " << SDL_GetError() << "\n";
             SDL_StopTextInput();
         }
 #else
         searchFocused = true;
 #endif
         heldDirection = 0;
-        dirty = true;
+        menuBaseDirty = dirty = true;
     };
-    std::vector<int> out;
-    std::string lastQuery;
-    bool filterReady = false;
-    auto filteredIndices = [&]() -> const std::vector<int>& {
-        if (filterReady && query == lastQuery) return out;
-        filterReady = true;
-        lastQuery = query;
-        out.clear();
-        std::string needle = query;
-        std::transform(needle.begin(), needle.end(), needle.begin(),
-                       [](unsigned char c) { return (char)std::tolower(c); });
-        for (int i = 0; i < (int)names.size(); ++i) {
-            if (needle.empty()) { out.push_back(i); continue; }
-            std::string label = names[i];
-            std::transform(label.begin(), label.end(), label.begin(),
-                           [](unsigned char c) { return (char)std::tolower(c); });
-            if (label.find(needle) != std::string::npos) out.push_back(i);
+    const auto refilter = [&]() {
+        auto lower = [](std::string value) {
+            for (auto& ch : value) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            return value;
+        };
+        rows.clear();
+        const auto needle = lower(query);
+        for (int i = 0; i < int(names.size()); ++i)
+            if (needle.empty() || lower(names[i]).find(needle) != std::string::npos) rows.push_back(i);
+        count = int(rows.size());
+        sel = 0;
+        lastSelection = -1;
+        previewSelection = count ? 0 : -1;
+        selectionMotion.reset();
+        menuBaseDirty = dirty = true;
+    };
+    Uint32 previewAt = 0;
+    const bool changesPreview = !wallpapers.empty() || !logos.empty();
+    const int footer = drawer.y + drawer.h - 23;
+    const auto canMarkRead = [&]() {
+        return count > 0 && rows[sel] < (int)descendants.size() && !descendants[rows[sel]].empty();
+    };
+    const auto markRead = [&]() {
+        if (canMarkRead()) {
+            toggleRead(descendants[rows[sel]]);
+            menuBaseDirty = dirty = true;
         }
-        return out;
     };
-    auto moveSelection = [&](int direction) {
-        const int count = (int)filteredIndices().size();
-        if (count > 0) {
-            sel = (sel + direction + count) % count;
-            dirty = true;
-        }
+    const auto firstVisible = [&]() {
+        // Keep the visible rows stable on ordinary up/down changes. Move the
+        // viewport at the page boundary instead of rebuilding it on each step.
+        return std::min((sel / visibleRows) * visibleRows, std::max(0, count - visibleRows));
     };
-    while (true) {
-        const auto& filtered = filteredIndices();
-        sel = std::clamp(sel, 0, std::max(0, (int)filtered.size() - 1));
-        const int actualSel = filtered.empty() ? -1 : filtered[sel];
-        const int visibleRows = std::max(1, (SCREEN_H - y0 - 34) / rowH);
-        const int maxFirst = std::max(0, (int)filtered.size() - visibleRows);
-        const int first = std::clamp(sel - visibleRows / 2, 0, maxFirst);
-        const int last = std::min((int)filtered.size(), first + visibleRows);
-        if (dirty) {
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    const auto renderMenuBase = [&](int first, int last) {
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+        SDL_SetRenderDrawColor(ren, 17, 23, 31, 255);
         SDL_RenderClear(ren);
         std::string wallpaper = fixedWallpaper;
-        if (actualSel >= 0 && actualSel < (int)wallpapers.size() && !wallpapers[actualSel].empty())
-            wallpaper = wallpapers[actualSel];
-        if (!wallpaper.empty()) {
-            Tex* art = getTex(wallpaper);
-            if (art->tex) {
-                double scale = std::max((double)SCREEN_W / art->w, (double)SCREEN_H / art->h);
-                SDL_Rect dst{(SCREEN_W - (int)(art->w * scale)) / 2,
-                             (SCREEN_H - (int)(art->h * scale)) / 2,
-                             (int)(art->w * scale), (int)(art->h * scale)};
-                SDL_RenderCopy(ren, art->tex, nullptr, &dst);
-            }
+        if (previewSelection >= 0 && rows[previewSelection] < (int)wallpapers.size() && !wallpapers[rows[previewSelection]].empty())
+            wallpaper = wallpapers[rows[previewSelection]];
+        const Tex* artTexture = wallpaper.empty() ? nullptr : getTex(wallpaper);
+        if (artTexture && !artTexture->tex) artTexture = nullptr;
+        if (titlePage && !artTexture) artTexture = titleImage;
+        if (artTexture) {
+            const double scale = std::max(double(SCREEN_W) / artTexture->w, double(SCREEN_H) / artTexture->h);
+            const int artW = int(std::ceil(artTexture->w * scale)), artH = int(std::ceil(artTexture->h * scale));
+            SDL_Rect dst{(SCREEN_W - artW) / 2, (SCREEN_H - artH) / 2, artW, artH};
+            SDL_RenderCopy(ren, artTexture->tex, nullptr, &dst);
         }
         SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(ren, 24, 24, 28, wallpaper.empty() ? 255 : 238);
-        SDL_Rect drawer{0, 0, w, SCREEN_H};
-        SDL_RenderFillRect(ren, &drawer);
-        if (!title.empty()) {
-            drawText(title, nameFont, SDL_Color{255,255,255,255}, 24, 22);
-        }
-        // StoryList's search control and the drawer separator.
-        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(ren, 255, 255, 255, 20);
-        SDL_Rect search{24, 60, 352, 34};
-        SDL_RenderFillRect(ren, &search);
-        SDL_SetRenderDrawColor(ren, searchFocused ? 99 : 255,
-                               searchFocused ? 226 : 255,
-                               searchFocused ? 183 : 255, searchFocused ? 220 : 48);
-        SDL_RenderDrawRect(ren, &search);
-        const std::string searchText = query.empty() ? "Search" : query + (searchFocused ? "_" : "");
-        drawText(searchText, uiFont, query.empty() ? SDL_Color{145,145,152,255} : SDL_Color{235,235,240,255}, 38, 70);
-        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-        for (int i = first; i < last; i++) {
-            const int actual = filtered[i];
-            SDL_Rect row{ x0, y0 + (i - first) * rowH, w, rowH };
-            bool selected = i == sel && !searchFocused;
-            if (selected) {
-                SDL_SetRenderDrawColor(ren, 255, 255, 255, 18);
-                SDL_RenderFillRect(ren, &row);
-                SDL_SetRenderDrawColor(ren, 99, 226, 183, 255);
-                SDL_Rect bar{ row.x, row.y, 3, row.h };
-                SDL_RenderFillRect(ren, &bar);
+        fill(drawer, {15,20,27, Uint8(artTexture ? 229 : 255)});
+        outline(drawer, {181,197,213,75});
+        fill({drawer.x, drawer.y, 52, 2}, gold);
+        drawText(titlePage ? "GFL / STORY ARCHIVE" : "GFL / STORY INDEX", uiFont, gold,
+                 drawer.x + 16, drawer.y + 9);
+        SDL_Rect heading{drawer.x + 16, drawer.y + 26, drawer.w - 32, 29};
+        SDL_RenderSetClipRect(ren, &heading);
+        drawText(title, nameFont, ink, heading.x, heading.y);
+        SDL_RenderSetClipRect(ren, nullptr);
+        fill(searchBox, {30,39,50,255});
+        outline(searchBox, searchFocused ? gold : SDL_Color{83,98,111,255});
+        SDL_RenderSetClipRect(ren, &searchBox);
+        drawText(query.empty() ? tr("Search", u8"搜索") : query, uiFont,
+                 query.empty() ? muted : ink, searchBox.x + 8, searchBox.y + 5);
+        SDL_RenderSetClipRect(ren, nullptr);
+        if (titlePage) drawText("0.12  /  Haskō + ATSPwang618", uiFont, muted, listX, footer + 2);
+        for (int i = first; i < last; ++i) {
+            const int y = y0 + (i - first) * rowH;
+            if (i + 1 < last) fill({listX + 10, y + rowH - 1, listWidth - 20, 1}, {161,174,186,34});
+            const bool showMarker = rows[i] < (int)descendants.size();
+            if (showMarker) {
+                const int status = readStatus(descendants[rows[i]]);
+                const SDL_Rect marker{listX + 13, y + (rowH - 7) / 2, 7, 7};
+                if (status == 2) fill(marker, {153,210,185,255});
+                else if (status == 1) fill(marker, gold);
+                else outline(marker, {142,157,170,224});
             }
-            SDL_Color c = selected ? SDL_Color{99,226,183,255} : SDL_Color{220,220,225,255};
-            int status = actual < (int)descendants.size() ? readStatus(descendants[actual]) : 0;
-            if (actual < (int)descendants.size()) {
-                const char* marker = status == 2 ? "[x]" : (status == 1 ? "[~]" : "[ ]");
-                drawText(marker, uiFont, status == 2 ? SDL_Color{99,226,183,255} : SDL_Color{145,145,152,255},
-                         row.x + 18, row.y + 13);
+            const char* label = names[rows[i]].c_str() + (names[rows[i]].rfind(">  ", 0) == 0 ? 3 : 0);
+            const int textX = listX + (showMarker ? 31 : 13);
+            if (const Tex* image = getTextTexture(label, font, ink)) {
+                const int width = std::min(image->w, listX + listWidth - textX - 22);
+                const SDL_Rect src{0, 0, width, image->h};
+                const SDL_Rect dst{textX, y + (rowH - image->h) / 2, width, image->h};
+                SDL_RenderCopy(ren, image->tex, &src, &dst);
             }
-            const auto* label = getTextTexture(names[actual], uiFont, c);
-            if (!label) continue;
-            SDL_Rect r{ row.x + (descendants.empty() ? 24 : 50), row.y + (row.h - label->h) / 2, label->w, label->h };
-            SDL_RenderCopy(ren, label->tex, nullptr, &r);
         }
-        if ((int)filtered.size() > visibleRows) {
-            std::string page = std::to_string(sel + 1) + " / " + std::to_string(filtered.size());
-            drawText(page, uiFont, SDL_Color{145,145,152,255}, x0 + w - 74, 31);
-        }
-        if (!descendants.empty())
-            drawText("Square: mark read / unread", uiFont, SDL_Color{170,170,178,255}, 24, SCREEN_H - 22);
+        if (!count) drawText(tr("No stories", u8"暂无剧情"), uiFont, muted, listX + 10, y0 + 14);
+        fill({listX, footer - 3, listWidth, 1}, {161,174,186,53});
         std::string logo = fixedLogo;
-        if (actualSel >= 0 && actualSel < (int)logos.size() && !logos[actualSel].empty()) logo = logos[actualSel];
+        if (previewSelection >= 0 && rows[previewSelection] < (int)logos.size() && !logos[rows[previewSelection]].empty())
+            logo = logos[rows[previewSelection]];
         if (!logo.empty()) {
-            Tex* art = getTex(logo);
+            const Tex* art = getTex(logo);
             if (art->tex) {
-                double scale = std::min(1.0, std::min(300.0 / art->w, 150.0 / art->h));
-                const int logoW = (int)(art->w * scale);
-                const int logoH = (int)(art->h * scale);
-                // Event posters put faces across the upper half. Keep campaign
-                // branding anchored at the bottom-right of the unobscured pane.
-                SDL_Rect dst{SCREEN_W - logoW - 24, SCREEN_H - logoH - 20,
-                             logoW, logoH};
+                const double scale = std::min(1.0, std::min(300.0 / art->w, 150.0 / art->h));
+                const int logoW = int(art->w * scale), logoH = int(art->h * scale);
+                SDL_Rect dst{SCREEN_W - logoW - 24, SCREEN_H - logoH - 20, logoW, logoH};
                 SDL_RenderCopy(ren, art->tex, nullptr, &dst);
             }
         }
-        SDL_RenderPresent(ren);
-        trimImages();
-        dirty = false;
-        if (SDL_getenv("GFLVN_SHOT_MENU")) {
-            captureShot();
-            return -1;
-        }
-        }
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT) return -1;
-            if (e.type == SDL_TEXTINPUT && searchFocused) {
-                query += e.text.text;
-                sel = 0; dirty = true;
+    };
+    const auto drawMenuSelectionOverlay = [&](int first, const SDL_Rect& visibleList, Uint32 frameAt) {
+        if (count) {
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            SDL_RenderSetClipRect(ren, &visibleList);
+            const int y = int(std::lround(selectionMotion.position(frameAt)));
+            const Uint8 alpha = Uint8(25 + 18 * selectionMotion.progress(frameAt));
+            fill({listX, y + 1, listWidth, rowH - 3}, {248,195,100,alpha});
+            fill({listX, y + 4, 3, rowH - 9}, gold);
+            drawText(">", uiFont, gold, listX + listWidth - 16, y0 + (sel - first) * rowH + (rowH - 16) / 2);
+            SDL_RenderSetClipRect(ren, nullptr);
+            const std::string page = std::to_string(sel + 1) + " / " + std::to_string(count);
+            if (const Tex* text = getTextTexture(page, uiFont, muted)) {
+                SDL_Rect dst{listX + listWidth - text->w, footer + 2, text->w, text->h};
+                SDL_RenderCopy(ren, text->tex, nullptr, &dst);
             }
-            if (e.type == SDL_KEYDOWN) {
-                if (searchFocused && e.key.keysym.sym == SDLK_BACKSPACE && !query.empty()) {
-                    size_t start = query.size() - 1;
-                    while (start > 0 && ((unsigned char)query[start] & 0xc0) == 0x80) --start;
-                    query.erase(start);
-                    sel = 0; dirty = true;
-                } else if (e.key.keysym.sym == SDLK_UP) {
-                    if (sel == 0 && !searchFocused) focusSearch();
-                    else if (!searchFocused) { moveSelection(-1); heldDirection = -1; nextRepeatAt = SDL_GetTicks() + 320; }
-                } else if (e.key.keysym.sym == SDLK_DOWN) {
-                    if (searchFocused) { closeSearch(true); sel = 0; }
-                    else { moveSelection(1); heldDirection = 1; nextRepeatAt = SDL_GetTicks() + 320; }
+        }
+        const char* readHint = nullptr;
+        if (canMarkRead()) readHint = tr("Toggle read", u8"切换已读");
+        const char* backHint = nullptr;
+        if (allowBack) backHint = tr("Back", u8"返回");
+        drawButtonHints({{HintButton::Dpad, count > 1 ? tr("Select", u8"选择") : nullptr},
+                         {HintButton::Cross, count ? tr("Confirm", u8"确认") : nullptr},
+                         {HintButton::Triangle, tr("Search", u8"搜索")},
+                         {HintButton::Circle, backHint}, {HintButton::Square, readHint}}, drawer.x);
+    };
+    while (true) {
+        const int first = firstVisible();
+        const int last = std::min(count, first + visibleRows);
+        const SDL_Rect visibleList{listX, y0, listWidth, (last - first) * rowH};
+        const Uint32 frameAt = SDL_GetTicks();
+        if (count) {
+            if (first != baseFirst) selectionMotion.reset();
+            selectionMotion.retarget(y0 + (sel - first) * rowH, frameAt, sel != lastSelection);
+            if (sel != lastSelection) previewAt = frameAt + 150;
+            lastSelection = sel;
+        }
+        const bool animating = selectionMotion.active(frameAt);
+        // Do not decode posters on navigation frames or while scrolling on a held button.
+        const bool previewPending = changesPreview && count && previewSelection != sel;
+        if (previewPending && !heldDirection && !dirty && !animating && !wasAnimating &&
+            static_cast<Sint32>(frameAt - previewAt) >= 0) {
+            previewSelection = sel;
+            menuBaseDirty = dirty = true;
+        }
+        if (dirty || animating || wasAnimating) {
+            SDL_Texture* menuBaseTexture = base.get();
+            if (menuBaseTexture && (menuBaseDirty || baseFirst != first)) {
+                if (SDL_SetRenderTarget(ren, menuBaseTexture) == 0) {
+                    renderMenuBase(first, last);
+                    if (SDL_SetRenderTarget(ren, nullptr) < 0) {
+                        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "cannot restore menu render target: %s", SDL_GetError());
+                        return -1;
+                    }
+                } else {
+                    base.reset();
+                    menuBaseTexture = nullptr;
                 }
-                const auto& current = filteredIndices();
-                int actual = current.empty() ? -1 : current[std::clamp(sel, 0, (int)current.size() - 1)];
-                if (e.key.keysym.sym == SDLK_s && !searchFocused && actual >= 0 && actual < (int)descendants.size()) {
-                    toggleRead(descendants[actual]); dirty = true;
+            }
+            if (menuBaseTexture) SDL_RenderCopy(ren, menuBaseTexture, nullptr, nullptr);
+            else renderMenuBase(first, last);
+            const bool rebuiltBase = menuBaseDirty || baseFirst != first || !menuBaseTexture;
+            baseFirst = first;
+            menuBaseDirty = false;
+            drawMenuSelectionOverlay(first, visibleList, frameAt);
+            SDL_RenderPresent(ren);
+            if (firstMenuFramePending) {
+                firstMenuFramePending = false;
+                gflvnlog::Line("INFO") << "menu-first-frame page=" << page
+                                     << " ms=" << gflvnlog::milliseconds() - menuAt
+                                     << " cached=" << bool(menuBaseTexture)
+                                     << " title_art=" << bool(titleImage) << " title=" << title;
+            }
+            if (rebuiltBase) trimImages();
+            dirty = false;
+            if (SDL_getenv("GFLVN_SHOT_MENU")) {
+                captureShot();
+                return -1;
+            }
+        }
+        wasAnimating = animating;
+        SDL_Event e;
+        const Uint32 beforeWait = SDL_GetTicks();
+        const int idleWait = animating ? 16 : (previewPending && !heldDirection
+            ? std::clamp(static_cast<Sint32>(previewAt - beforeWait), 1, 50) : 50);
+        const int timeout = dirty ? 0 : heldDirection
+            ? std::min(idleWait, std::max(0, (int32_t)(nextRepeatAt - beforeWait))) : idleWait;
+        if (SDL_WaitEventTimeout(&e, timeout)) do {
+            if (e.type == SDL_QUIT) {
+                if (searchFocused) closeSearch(true);
+                return -1;
+            }
+            if (searchFocused) {
+                if (e.type == SDL_TEXTINPUT) {
+                    query += e.text.text;
+                    refilter();
+                } else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_BACKSPACE && !query.empty()) {
+                    auto pos = query.size() - 1;
+                    while (pos && (query[pos] & 0xc0) == 0x80) --pos;
+                    query.erase(pos);
+                    refilter();
+                } else if ((e.type == SDL_KEYDOWN && (e.key.keysym.sym == SDLK_ESCAPE ||
+                            e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_DOWN)) ||
+                           (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_B)) {
+                    closeSearch(true);
                 }
-                if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_x) && !searchFocused && actual >= 0) return actual;
-                if (e.key.keysym.sym == SDLK_ESCAPE) {
-                    if (searchFocused) closeSearch(true);
-                    else if (allowBack) return -1;
+                continue;
+            }
+            if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_f) ||
+                (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_Y)) {
+                query.clear();
+                refilter();
+                focusSearch();
+                continue;
+            }
+            if (!query.empty() && ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) ||
+                (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_B))) {
+                query.clear();
+                refilter();
+                continue;
+            }
+            if (e.type == SDL_RENDER_TARGETS_RESET) menuBaseDirty = dirty = true;
+            if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+                if (e.key.keysym.sym == SDLK_UP) beginRepeat(-1);
+                else if (e.key.keysym.sym == SDLK_DOWN) beginRepeat(1);
+                else if (e.key.keysym.sym == SDLK_s) markRead();
+                else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_x) && count > 0) {
+                    return confirm(sel);
+                } else if (e.key.keysym.sym == SDLK_ESCAPE && allowBack) {
+                    return back();
                 }
             }
             if (e.type == SDL_KEYUP &&
@@ -2177,27 +3031,13 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                  (heldDirection > 0 && e.key.keysym.sym == SDLK_DOWN))) heldDirection = 0;
 #ifdef GFLVN_VITA
             if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
-                    if (sel == 0 && !searchFocused) {
-                        focusSearch();
-                    } else if (!searchFocused) {
-                        moveSelection(-1); heldDirection = -1; nextRepeatAt = SDL_GetTicks() + 320;
-                    }
-                }
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
-                    if (searchFocused) { closeSearch(true); sel = 0; }
-                    else { moveSelection(1); heldDirection = 1; nextRepeatAt = SDL_GetTicks() + 320; }
-                }
-                const auto& current = filteredIndices();
-                int actual = current.empty() ? -1 : current[std::clamp(sel, 0, (int)current.size() - 1)];
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_X && !searchFocused && actual >= 0 && actual < (int)descendants.size()) {
-                    toggleRead(descendants[actual]); dirty = true;
-                }
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_A && !searchFocused && actual >= 0) return actual;
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
-                    if (searchFocused) closeSearch(true);
-                    else if (allowBack) return -1;
-                    else dirty = true; // Circle at the root is intentionally a no-op.
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) beginRepeat(-1);
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) beginRepeat(1);
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_X) markRead();
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_A && count > 0) {
+                    return confirm(sel);
+                } else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_B && allowBack) {
+                    return back();
                 }
             }
             if (e.type == SDL_CONTROLLERBUTTONUP &&
@@ -2211,26 +3051,26 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                     ? e.button.x : (int)(e.tfinger.x * SCREEN_W);
                 const int pointerY = e.type == SDL_MOUSEBUTTONDOWN
                     ? e.button.y : (int)(e.tfinger.y * SCREEN_H);
-                if (pointerX >= 24 && pointerX < 376 && pointerY >= 60 && pointerY < 94) {
+                const SDL_Point pointer{pointerX, pointerY};
+                if (SDL_PointInRect(&pointer, &searchBox)) {
+                    query.clear();
+                    refilter();
                     focusSearch();
-                } else {
-                    int idx = first + (pointerY - y0) / rowH;
-                    if (idx >= 0 && idx < (int)filtered.size()) return filtered[idx];
+                    continue;
                 }
+                if (SDL_PointInRect(&pointer, &visibleList))
+                    return confirm(first + (pointerY - y0) / rowH);
             }
-        }
+        } while (!dirty && SDL_PollEvent(&e));
 #ifdef GFLVN_VITA
-        // Accept and Cancel are consumed by the system IME. Once SDL has
-        // collected that result, release menu focus even if no key event was
-        // delivered to the application.
         if (searchFocused && !SDL_IsScreenKeyboardShown(win)) closeSearch(false);
 #endif
         Uint32 now = SDL_GetTicks();
-        if (heldDirection != 0 && now >= nextRepeatAt) {
+        if (heldDirection != 0 && (int32_t)(nextRepeatAt - now) <= 0) {
             moveSelection(heldDirection);
             nextRepeatAt = now + 65;
         }
-        if (!dirty) SDL_Delay(heldDirection ? 10 : 25);
+
     }
 }
 
@@ -2281,22 +3121,106 @@ static std::vector<std::string> sceneIds(const json& node) {
     return out;
 }
 
-int main(int argc, char** argv) {
+static void showDataPackWarning() {
 #ifdef GFLVN_VITA
+    SDL_setenv("VITA_DISABLE_TOUCH_BACK", "1", 1);
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    const char* art = "app0:/ui/data-pack-required.png";
+#else
+    const char* art = "runtime/ui/data-pack-required.png";
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+        gflvnlog::Line("WARN") << "cannot initialize data warning: " << SDL_GetError() << "\n";
+        return;
+    }
+    {
+        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+            SDL_CreateWindow("Girls' Frontline", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                             SCREEN_W, SCREEN_H, 0), SDL_DestroyWindow);
+        std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
+            window ? SDL_CreateRenderer(window.get(), -1, 0) : nullptr, SDL_DestroyRenderer);
+        std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> image(
+            renderer ? IMG_LoadTexture(renderer.get(), art) : nullptr, SDL_DestroyTexture);
+        if (image) {
+            std::unique_ptr<SDL_GameController, decltype(&SDL_GameControllerClose)> pad(
+                SDL_GameControllerOpen(0), SDL_GameControllerClose);
+            const auto draw = [&] {
+                SDL_RenderCopy(renderer.get(), image.get(), nullptr, nullptr);
+                SDL_RenderPresent(renderer.get());
+            };
+            draw();
+#ifndef GFLVN_VITA
+            // Offscreen desktop smoke test of the actual warning renderer.
+            if (const char* shot = SDL_getenv("GFLVN_SHOT_DATA_WARNING")) {
+                auto* surface = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_RGBA32);
+                if (surface) {
+                    if (SDL_RenderReadPixels(renderer.get(), nullptr, SDL_PIXELFORMAT_RGBA32,
+                                             surface->pixels, surface->pitch) == 0) IMG_SavePNG(surface, shot);
+                    SDL_FreeSurface(surface);
+                }
+            } else
+#endif
+            {
+                SDL_Event event;
+                while (SDL_WaitEvent(&event)) {
+                    if (event.type == SDL_QUIT ||
+                        (event.type == SDL_CONTROLLERBUTTONDOWN && event.cbutton.button == SDL_CONTROLLER_BUTTON_B) ||
+                        (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) break;
+                    if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_EXPOSED) draw();
+                }
+            }
+        } else {
+            gflvnlog::Line("WARN") << "cannot display data warning: " << SDL_GetError() << "\n";
+        }
+    }
+    SDL_Quit();
+}
+
+int main(int argc, char** argv) {
+    gflvnlog::Session logs;
+    try {
+    logVitaMemory();
+#ifdef GFLVN_VITA
+    if (std::ifstream(std::string(vitaData) + "/performance-mode")) configureVitaClocks();
     // Vita launches without argv; data lives in the vpk
     (void)argc;
     (void)argv;
+#ifdef GFLVN_VITA_TEST_APP
+    std::string root = vitaData;
+#else
     std::string root = "app0:";
+#endif
 #else
     std::string root = argc > 1 ? argv[1] : "assets";
 #endif
-    Player p(root);
+    StartupData startupData;
+#if defined(GFLVN_VITA_TEST_APP)
+    const bool checkData = true;
+#elif !defined(GFLVN_VITA)
+    const bool checkData = SDL_getenv("GFLVN_CHECK_DATA") != nullptr;
+#else
+    const bool checkData = false;
+#endif
+    if (checkData) {
+        const auto checkAt = gflvnlog::milliseconds();
+        gflvnlog::Line("INFO") << "data-check begin root=" << root;
+        const auto issue = validateDataPack(root, startupData);
+        gflvnlog::Line("INFO") << "data-check ms=" << gflvnlog::milliseconds() - checkAt
+                             << " valid=" << issue.empty();
+        if (!issue.empty()) {
+            gflvnlog::Line("WARN") << "Data pack rejected (" << root << "): " << issue << "\n";
+            showDataPackWarning();
+            return 1;
+        }
+    }
+    Player p(root, std::move(startupData.manifest));
 
     // discover scenes: scenes/*.ir.json grouped into chapters, gfStory-en style:
     //   Chapter X-Y -> Part N (first/second). Fallback: single scene.ir.json.
     struct Chap { std::string label; std::vector<std::string> files; std::vector<std::string> labels; };
     std::vector<Chap> chapters;
     std::vector<std::string> availableFiles;
+#ifndef GFLVN_VITA
     std::error_code ec;
     for (auto& f : fs::directory_iterator(root + "/scenes", ec)) {
         if (ec || f.path().extension() != ".json") continue;
@@ -2304,6 +3228,7 @@ int main(int argc, char** argv) {
         if (fn.find(".ir.") == std::string::npos) continue;
         availableFiles.push_back(fn);
     }
+#endif
     if (availableFiles.empty()) availableFiles = p.sceneFileNames();
     for (const auto& fn : availableFiles) {
         std::string id = fn.substr(0, fn.size() - std::string(".ir.json").size()); // e.g. 1-2-2first
@@ -2336,11 +3261,11 @@ int main(int argc, char** argv) {
     }
 
     if (chapters.empty()) {
-        if (!fs::exists(root + "/scene.ir.json")) { std::cerr << "no scenes found\n"; return 1; }
+        if (!fs::exists(root + "/scene.ir.json")) { gflvnlog::Line("WARN") << "no scenes found\n"; return 1; }
         chapters.push_back({ "scene", { "scene.ir.json" }, { "scene" } });
     }
 
-    p.setup();
+    p.setup(std::move(startupData.index));
     if (p.isAuto()) {  // smoke test: play every scene once, no menu
         const char* requested = SDL_getenv("GFLVN_SCENE");
         for (const auto& c : chapters)
@@ -2355,11 +3280,21 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (!SDL_getenv("GFLVN_SHOT_MENU")) {
+        const auto startupAt = gflvnlog::milliseconds();
+        gflvnlog::write("INFO", "startup-begin");
+        if (!p.playStartup()) {
+            gflvnlog::Line("INFO") << "startup-end result=quit ms=" << gflvnlog::milliseconds() - startupAt;
+            return 0;
+        }
+        gflvnlog::Line("INFO") << "startup-end result=ready ms=" << gflvnlog::milliseconds() - startupAt;
+    }
+
     // Use gfStory-en's curated Category > Chapter > Story > Part tree when
     // available.  The filename-derived list below remains a development
     // fallback for single-scene imports.
-    json chapterTree;
-    {
+    json chapterTree = std::move(startupData.chapters);
+    if (chapterTree.is_null()) {
         const std::string candidates[] = { root + "/chapters.json", "assets/chapters.json",
                                             "chapters.json", "app0:/chapters.json" };
         for (const auto& candidate : candidates) {
@@ -2375,7 +3310,7 @@ int main(int argc, char** argv) {
             for (const auto& category : categories)
                 categoryLabels.push_back(">  " + category.value("name", ""));
             for (const auto& category : categories) categoryScenes.push_back(sceneIds(category));
-            int categoryIndex = p.pickScene(categoryLabels, "Story Selection", categoryScenes,
+            int categoryIndex = p.pickScene(categoryLabels, p.tr("Story Selection", u8"剧情选择"), categoryScenes,
                                              {}, {}, "", "", false);
             if (categoryIndex < 0) break;
             const auto& category = categories[categoryIndex];
@@ -2422,8 +3357,6 @@ int main(int argc, char** argv) {
                     }
                     const auto& file = story["files"][partIndex];
                     std::string id = file.value("id", "");
-                    p.posLabel = chapter.value("name", "") + " \u00b7 " + story.value("name", "") +
-                                 " \u00b7 " + file.value("label", "Part");
                     p.loadScene(root + "/scenes/" + id + ".ir.json");
                     if (p.run() == -1) return 0;
                 }
@@ -2439,9 +3372,12 @@ int main(int argc, char** argv) {
         int st = chapters[ch].files.size() > 1
             ? p.pickScene(chapters[ch].labels, "Main Story \u00b7 Chapter " + chapters[ch].label) : 0;
         if (st < 0) continue;
-        p.posLabel = "Chapter " + chapters[ch].label + " \u00b7 " + chapters[ch].labels[st];
         p.loadScene(root + "/scenes/" + chapters[ch].files[st]);
         if (p.run() == -1) break;   // -2 = back to chapter menu, 0 = scene finished
     }
     return 0;
+    } catch (const std::exception& error) {
+        gflvnlog::Line("ERROR") << "FATAL unhandled runtime error: " << error.what();
+        return 1;
+    }
 }

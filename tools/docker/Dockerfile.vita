@@ -1,0 +1,20 @@
+# VitaSDK cross-compile image for gfl-psvita.
+#
+# Build:  docker build -t gflvn-vita -f tools/docker/Dockerfile.vita docker/
+# Build vpk (from repo root):
+#         docker run --rm -v "$PWD:/src" gflvn-build-vita /src/tools/vita/build_vita.sh
+FROM vitasdk/vitasdk:latest
+
+# VitaSDK ships sdl2_vitagl on some images. Accept its replacement with
+# the vita2d backend linked by runtime/CMakeLists.txt, then install SDL2.
+RUN apt-get update && apt-get install -y --no-install-recommends cmake ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth=1 https://github.com/vitasdk/vdpm.git /tmp/vdpm \
+    && cd /tmp/vdpm \
+    && printf "y\ny\n" | ./vdpm sdl2 \
+    && echo y | ./vdpm sdl2_image \
+    && echo y | ./vdpm sdl2_mixer \
+    && echo y | ./vdpm sdl2_ttf \
+    && rm -rf /tmp/vdpm
+
+WORKDIR /src

@@ -6,3 +6,6 @@
 *.png binary
 *.ttf binary
 *.vpk binary
+*.gfop binary
+# Unified diff context lines contain a single space for blank lines.
+*.patch whitespace=-blank-at-eol

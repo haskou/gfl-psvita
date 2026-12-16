@@ -91,7 +91,7 @@ _EFFECT_MAP = {
 _SE_KEYS = ("se", "se1", "se2", "se3")
 
 
-def to_ir(doc: dict, profiles: list[str]) -> dict:
+def to_ir(doc: dict, profiles: list[str], language: str = "en-US") -> dict:
     assets = resolve_scene(doc, profiles)
     events = [{"t": "start"}]
     prev_cast = []
@@ -176,7 +176,7 @@ def to_ir(doc: dict, profiles: list[str]) -> dict:
 
     return {
         "id": doc["id"],
-        "language": "en-US",
+        "language": language,
         "events": events + [{"t": "end"}],
         "assets": assets,
     }

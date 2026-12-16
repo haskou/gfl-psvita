@@ -37,9 +37,16 @@ The extraction pipeline expects users to obtain game data themselves. The
 `assets/` directory and generated VPK files are intentionally excluded from
 version control.
 
-## Vita performance improvements
+## Girls' Frontline Vita RE
 
-Image, text and sound caches, background loading, font buffering, Vita memory
-settings and native tests are adapted from the MIT-licensed
-[ATSPwang618/gfl-psvita-RE](https://github.com/ATSPwang618/gfl-psvita-RE/tree/c82e7ab)
-fork. The MIT license is included in LICENSE.
+Thanks to **ATSPwang618** for the MIT-licensed
+[gfl-psvita-RE](https://github.com/ATSPwang618/gfl-psvita-RE/tree/c82e7ab6049ae03b786d16cfb44e58613bbd8da3)
+fork, including contributions credited to Tsukihime632. This integration
+adapts its SDL2 GXM texture patch, conversion tools, memory and audio work,
+menu rendering, pagination, missing sprite handling, localization, startup
+support, console diagnostics, external data checks and regression tests.
+The original commits are preserved in Git history. The MIT terms and
+copyright notice are in LICENSE.
+
+BC-enabled builds use a modified SDL 2.32.8 with the fork's BC1/BC3 upload
+patch. See SDL-LICENSE.txt in the package for the original SDL license.

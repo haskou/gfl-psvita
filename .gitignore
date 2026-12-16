@@ -19,3 +19,12 @@ tmp/
 
 # local-only: research notes + investigation write-up
 docs/investigation.md
+
+# Local Vita reference packages; never commit game data or saves.
+/data/GFLVN0001/
+/reaalease/
+
+# User-supplied originals. The documentation uses resized captures instead.
+/项目截图/
+/data/startup/
+/data/GirlsFrontline/

@@ -23,6 +23,10 @@
 #include <sstream>
 #include <fstream>
 #include <iostream>
+#include <list>
+#include <tuple>
+#include "audio_ahead.h"
+#include "font_source.h"
 #include <map>
 #include <memory>
 #include <set>
@@ -58,6 +62,7 @@ static bool isFrontFingerDown(const SDL_Event& event) {
 struct Tex {
     SDL_Texture* tex = nullptr;
     int w = 0, h = 0;
+    size_t storageBytes = 0;
 };
 
 struct PackEntry {
@@ -122,10 +127,22 @@ struct Sprite {
 
 class Player {
 public:
-    Player(const std::string& rootDir) : root(rootDir) {
+    Player(const std::string& rootDir) : root(rootDir),
+        latinFonts(findFont()), cjkFonts(findCjkFont()) {
         manifest = loadJson(manifestPath());
-        fontPath = findFont();
-        cjkFontPath = findCjkFont();
+    }
+
+    ~Player() {
+        finishPrefetch();
+        finishAudioAhead();
+        if (audioReady) {
+            stopMusic();
+            Mix_HaltChannel(-1);
+            for (auto& entry : sfxCache) Mix_FreeChunk(entry.second.chunk);
+            Mix_CloseAudio();
+        }
+        for (auto& entry : texCache) if (entry.second.image.tex) SDL_DestroyTexture(entry.second.image.tex);
+        for (auto& entry : textCache) SDL_DestroyTexture(entry.second.image.tex);
     }
 
     bool loadScene(const std::string& path) {
@@ -139,13 +156,10 @@ public:
         if (audioReady) {
             stopMusic();
             Mix_HaltChannel(-1);
-            for (auto* c : liveSfx) Mix_FreeChunk(c);
+            trimSfx();
         }
-        liveSfx.clear();
         stage.clear(); nightOn = false; memoryMaskOn = false; blackAlpha = 0; bgId.clear();
         snowOn = false; sparksOn = false; flamesOn = false; eyeMaskHeight = 0;
-        for (auto& [_, tex] : texCache) if (tex.tex) SDL_DestroyTexture(tex.tex);
-        texCache.clear();
         history.clear(); showLog = false; showScript = false; storyUiHidden = false;
         historyScroll = scriptScroll = 0; choiceEv = nullptr;
         callSessionActive = false; callNonRemoteLines = 0; callTransitionAt = 0;
@@ -175,7 +189,7 @@ private:
     std::map<std::string, PackEntry> packEntries;
     std::string bgId;
     json manifest, scene;
-    std::string fontPath, cjkFontPath;
+    gflvn::FontSource latinFonts, cjkFonts;
 
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
@@ -185,9 +199,35 @@ private:
     TTF_Font* cjkFont = nullptr;
     TTF_Font* cjkNameFont = nullptr;
     TTF_Font* cjkUiFont = nullptr;
-    std::map<int, TTF_Font*> scaledFonts;
 
-    std::map<std::string, Tex> texCache;
+    struct ImageEntry { Tex image; uint64_t used; };
+    std::map<std::string, ImageEntry> texCache;
+    uint64_t textureUse = 0;
+    size_t imageBytes = 0;
+    static constexpr size_t imageBudget = 48u * 1024u * 1024u;
+    using TextKey = std::tuple<TTF_Font*, Uint32, std::string>;
+    struct TextEntry { Tex image; std::list<TextKey>::iterator age; };
+    std::list<TextKey> textAge;
+    std::map<TextKey, TextEntry> textCache;
+    size_t textBytes = 0;
+    std::string layoutRaw, revealText;
+    TTF_Font* layoutFace = nullptr;
+    TTF_Font* revealFace = nullptr;
+    SDL_Color layoutColor{};
+    std::vector<std::string> layoutLines;
+    std::vector<int> layoutLineChars;
+    int layoutLineHeight = 0;
+    int revealChars = 0, revealWidth = 0;
+    bool profileAssets = false;
+    void logAssetTiming(const char* mode, const std::string& id, size_t bytes,
+                        double readMs, double decodeMs, double uploadMs, double waitMs);
+    struct Prefetch {
+        const Player* owner = nullptr;
+        std::string id, key;
+        SDL_Surface* surface = nullptr;
+        uint64_t readDone = 0, decodeDone = 0, started = 0;
+    } prefetch;
+    SDL_Thread* prefetchThread = nullptr;
     std::vector<Sprite> stage;
     bool nightOn = false;
     bool memoryMaskOn = false;
@@ -217,7 +257,15 @@ private:
     // SDL_mixer streams Mix_Music from its RWops.  Keep the active packed OGG
     // in RAM so PNG reads from data.gfpak cannot starve the Vita audio thread.
     std::vector<uint8_t> musicBuffer;
-    std::vector<Mix_Chunk*> liveSfx;
+    gflvn::AudioAhead sfxAhead, musicAhead;
+    static constexpr size_t sfxAheadLimit = 512u * 1024u;
+    static constexpr size_t musicAheadLimit = 4u * 1024u * 1024u;
+    struct SfxEntry { Mix_Chunk* chunk; uint64_t used; };
+    std::map<std::string, SfxEntry> sfxCache;
+    size_t sfxBytes = 0;
+    uint64_t sfxUse = 0;
+    static constexpr size_t sfxBudget = 8u * 1024u * 1024u;
+    static constexpr size_t sfxEntryLimit = 48;
     bool audioReady = false;
     bool callSessionActive = false;
     int callNonRemoteLines = 0;
@@ -312,7 +360,7 @@ private:
             "runtime/fonts/NotoSansHans-Regular.ttf",
         };
         for (const auto& p : candidates) if (fs::exists(p)) return p;
-        return fontPath;
+        return findFont();
 #endif
     }
 
@@ -345,6 +393,17 @@ private:
     }
 
     Tex* getTex(const std::string& id);
+    void trimImages();
+    SDL_Surface* decodePackedImage(const std::string& key, uint64_t& readDone) const;
+    void finishPrefetch();
+    void startPrefetch(size_t pc, int branch);
+    Tex* getTextTexture(const std::string& text, TTF_Font* face, SDL_Color color);
+    std::vector<uint8_t> readPackedAudio(const std::string& path, size_t cap) const;
+    void finishAudioAhead();
+    void warmStoryAudio(size_t pc, int branch);
+    Mix_Chunk* loadSfx(const std::string& path);
+    static Mix_Chunk* decodeSfx(const std::vector<uint8_t>& bytes);
+    void trimSfx();
     void layoutStage();
     void syncStage(const json& entries);
     void drawAll(int sayPage, const json* sayEv);
@@ -374,28 +433,139 @@ private:
     void toggleRead(const std::vector<std::string>& scenes);
 };
 
+SDL_Surface* Player::decodePackedImage(const std::string& key, uint64_t& readDone) const {
+    SDL_RWops* rw = openPacked(key);
+    if (!rw) return nullptr;
+    const Sint64 size = SDL_RWsize(rw);
+    if (size <= 0 || size > 8 * 1024 * 1024) return IMG_Load_RW(rw, 1);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    const bool complete = SDL_RWread(rw, bytes.data(), 1, bytes.size()) == bytes.size();
+    SDL_RWclose(rw);
+    if (profileAssets) readDone = SDL_GetPerformanceCounter();
+    if (!complete) return nullptr;
+    SDL_RWops* memory = SDL_RWFromConstMem(bytes.data(), static_cast<int>(size));
+    return memory ? IMG_Load_RW(memory, 1) : nullptr;
+}
+
+void Player::finishPrefetch() {
+    if (!prefetchThread) return;
+    SDL_WaitThread(prefetchThread, nullptr);
+    prefetchThread = nullptr;
+    SDL_FreeSurface(prefetch.surface);
+    prefetch.surface = nullptr;
+    prefetch.id.clear();
+}
+
+void Player::startPrefetch(size_t pc, int branch) {
+    if (!prefetch.id.empty()) return;
+    const auto& events = scene["events"];
+    for (size_t i = pc + 1; i < events.size() && i - pc <= 16; ++i) {
+        const auto& ev = events[i];
+        if (ev.contains("gate") && ev["gate"].get<int>() != branch) continue;
+        const std::string t = ev.value("t", "");
+        if (t == "choice" || t == "end") return;
+        if (t != "say") continue;
+        if (!ev.contains("stage")) return;
+        for (const auto& entry : ev["stage"]) {
+            const std::string id = "spr_" + entry.value("char", "") + "_" + std::to_string(entry.value("expr", 0));
+            if (texCache.count(id)) continue;
+            const std::string path = assetPath(id);
+            if (path.rfind("@pack:", 0) != 0) continue;
+            prefetch.owner = this;
+            prefetch.id = id;
+            prefetch.key = path.substr(6);
+            prefetchThread = SDL_CreateThread([](void* opaque) -> int {
+                auto& work = *static_cast<Prefetch*>(opaque);
+                work.started = work.owner->profileAssets ? SDL_GetPerformanceCounter() : 0;
+                work.readDone = work.started;
+                SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+                try { work.surface = work.owner->decodePackedImage(work.key, work.readDone); }
+                catch (...) { work.surface = nullptr; } // Retry in foreground.
+                work.decodeDone = work.owner->profileAssets ? SDL_GetPerformanceCounter() : 0;
+                return 0;
+            }, "gfl-image", &prefetch);
+            if (!prefetchThread) prefetch.id.clear();
+            return; // One surface, one following eligible line. No chapter-wide cache.
+        }
+        return;
+    }
+}
+
+void Player::logAssetTiming(const char* mode, const std::string& id, size_t bytes,
+                            double readMs, double decodeMs, double uploadMs, double waitMs) {
+    if (!profileAssets) return;
+    SDL_Log("%s %s: read=%.2f decode=%.2f upload=%.2f wait=%.2f ms (%u bytes)",
+            mode, id.c_str(), readMs, decodeMs, uploadMs, waitMs, unsigned(bytes));
+}
+
 Tex* Player::getTex(const std::string& id) {
-    auto it = texCache.find(id);
-    if (it != texCache.end()) return &it->second;
-    std::string path = assetPath(id);
-    if (path.empty()) {
-        std::cerr << "WARN: no asset for " << id << "\n";
-        texCache[id] = {}; return &texCache[id];
+    auto hit = texCache.find(id);
+    if (hit != texCache.end()) {
+        hit->second.used = ++textureUse;
+        return &hit->second.image;
     }
-    SDL_Surface* surf = nullptr;
-    if (path.rfind("@pack:", 0) == 0) {
-        SDL_RWops* rw = openPacked(path.substr(6));
-        if (rw) surf = IMG_Load_RW(rw, 1);
-    } else {
-        surf = IMG_Load(path.c_str());
+    const std::string path = assetPath(id);
+    uint64_t started = profileAssets ? SDL_GetPerformanceCounter() : 0;
+    uint64_t readDone = started, decodeDone = started;
+    SDL_Surface* surface = nullptr;
+    bool usedPrefetch = false;
+    uint64_t waitTicks = 0;
+    if (prefetchThread && prefetch.id == id) {
+        // No SDL texture/renderer work occurs on the worker. Joining here is
+        // only necessary if the user advances before the decode is done.
+        SDL_WaitThread(prefetchThread, nullptr);
+        if (profileAssets) waitTicks = SDL_GetPerformanceCounter() - started;
+        prefetchThread = nullptr;
+        prefetch.id.clear();
+        surface = prefetch.surface;
+        prefetch.surface = nullptr;
+        if (surface) {
+            started = prefetch.started;
+            readDone = prefetch.readDone;
+            decodeDone = prefetch.decodeDone;
+            usedPrefetch = true;
+        }
     }
-    if (!surf) { std::cerr << "WARN: IMG_Load " << path << ": " << IMG_GetError() << "\n"; texCache[id] = {}; return &texCache[id]; }
-    Tex t;
-    t.tex = SDL_CreateTextureFromSurface(ren, surf);
-    t.w = surf->w; t.h = surf->h;
-    SDL_FreeSurface(surf);
-    texCache[id] = t;
-    return &texCache[id];
+    if (!usedPrefetch) {
+        if (path.rfind("@pack:", 0) == 0) surface = decodePackedImage(path.substr(6), readDone);
+        else if (!path.empty()) surface = IMG_Load(path.c_str());
+        if (profileAssets) decodeDone = SDL_GetPerformanceCounter();
+    }
+    const auto uploadStarted = profileAssets ? SDL_GetPerformanceCounter() : 0;
+    Tex image{};
+    if (surface) {
+        image = {SDL_CreateTextureFromSurface(ren, surface), surface->w, surface->h};
+        SDL_FreeSurface(surface);
+        if (image.tex) {
+            image.storageBytes = size_t((image.w + 7) & ~7) * image.h * 4;
+            imageBytes += image.storageBytes;
+        }
+    }
+    if (profileAssets) {
+        const double ms = 1000.0 / SDL_GetPerformanceFrequency();
+        logAssetTiming(usedPrefetch ? "prefetch" : "image", id, image.storageBytes,
+                       (readDone - started) * ms, (decodeDone - readDone) * ms,
+                       (SDL_GetPerformanceCounter() - uploadStarted) * ms, waitTicks * ms);
+    }
+    if (!image.tex) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "image %s: %s", id.c_str(), SDL_GetError());
+    return &texCache.emplace(id, ImageEntry{image, ++textureUse}).first->second.image;
+}
+
+void Player::trimImages() {
+    // Evict only after Present: a queued draw or another local Tex* can
+    // still reference entries while the frame is being assembled.
+    while (imageBytes > imageBudget || texCache.size() > 256) {
+        auto oldest = std::min_element(texCache.begin(), texCache.end(), [](const auto& a, const auto& b) {
+            return a.second.used < b.second.used;
+        });
+        if (oldest == texCache.end()) break;
+        auto& image = oldest->second.image;
+        if (image.tex) {
+            imageBytes -= image.storageBytes;
+            SDL_DestroyTexture(image.tex);
+        }
+        texCache.erase(oldest);
+    }
 }
 
 // gfStory-en: sprite centers are (i + 1) * width / (count + 1).
@@ -487,21 +657,80 @@ void Player::syncStage(const json& entries) {
     }
 }
 
+std::vector<uint8_t> Player::readPackedAudio(const std::string& path, size_t cap) const {
+    const auto key = path.substr(6);
+    auto entry = packEntries.find(key);
+    if (entry == packEntries.end() || !entry->second.size || entry->second.size > cap) return {};
+    std::unique_ptr<SDL_RWops, decltype(&SDL_RWclose)> packed(openPacked(key), SDL_RWclose);
+    if (!packed) return {};
+    std::vector<uint8_t> bytes(static_cast<size_t>(entry->second.size));
+    if (SDL_RWread(packed.get(), bytes.data(), 1, bytes.size()) != bytes.size()) return {};
+    return bytes;
+}
+
+Mix_Chunk* Player::decodeSfx(const std::vector<uint8_t>& bytes) {
+    if (auto* rw = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size())))
+        return Mix_LoadWAV_RW(rw, 1);
+    return nullptr;
+}
+
+Mix_Chunk* Player::loadSfx(const std::string& path) {
+    if (path.rfind("@pack:", 0) != 0) return Mix_LoadWAV(path.c_str());
+    constexpr size_t cap = 8u * 1024u * 1024u;
+    const auto key = path.substr(6);
+    const auto entry = packEntries.find(key);
+    if (entry == packEntries.end()) return nullptr;
+    if (entry->second.size > cap) {
+        if (auto* rw = openPacked(key)) return Mix_LoadWAV_RW(rw, 1);
+        return nullptr;
+    }
+    const auto bytes = readPackedAudio(path, cap);
+    return bytes.empty() ? nullptr : decodeSfx(bytes);
+}
+
+void Player::trimSfx() {
+    if (sfxBytes <= sfxBudget && sfxCache.size() <= sfxEntryLimit) return;
+    // Only the main thread starts playback. The mixer may finish a channel
+    // while this runs, but cannot start a new one with an eviction candidate.
+    const int channels = Mix_AllocateChannels(-1);
+    while (sfxBytes > sfxBudget || sfxCache.size() > sfxEntryLimit) {
+        auto oldest = sfxCache.end();
+        for (auto it = sfxCache.begin(); it != sfxCache.end(); ++it) {
+            if (oldest != sfxCache.end() && it->second.used >= oldest->second.used) continue;
+            bool playing = false;
+            for (int channel = 0; channel < channels; ++channel) {
+                if (Mix_Playing(channel) && Mix_GetChunk(channel) == it->second.chunk) {
+                    playing = true;
+                    break;
+                }
+            }
+            if (!playing) oldest = it;
+        }
+        if (oldest == sfxCache.end()) break; // Active sounds live until playback stops.
+        auto* chunk = oldest->second.chunk;
+        sfxBytes -= chunk->alen;
+        Mix_FreeChunk(chunk);
+        sfxCache.erase(oldest);
+    }
+}
+
 void Player::playSfx(const std::string& id) {
     if (!audioReady) return;
-    std::string path = assetPath(id);
+    const std::string path = assetPath(id);
     if (path.empty()) return;
-    Mix_Chunk* chunk = nullptr;
-    if (path.rfind("@pack:", 0) == 0) {
-        SDL_RWops* rw = openPacked(path.substr(6));
-        if (rw) chunk = Mix_LoadWAV_RW(rw, 1);
-    } else {
-        chunk = Mix_LoadWAV(path.c_str());
+    auto hit = sfxCache.find(path);
+    const bool cached = hit != sfxCache.end();
+    if (!cached) {
+        std::vector<uint8_t> warmed;
+        Mix_Chunk* chunk = sfxAhead.take(path, warmed) ? decodeSfx(warmed) : loadSfx(path);
+        if (!chunk) { SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "sfx %s: %s", path.c_str(), Mix_GetError()); return; }
+        Mix_VolumeChunk(chunk, MIX_MAX_VOLUME / 2);
+        hit = sfxCache.emplace(path, SfxEntry{chunk, 0}).first;
+        sfxBytes += chunk->alen;
     }
-    if (!chunk) { std::cerr << "WARN sfx " << path << ": " << Mix_GetError() << "\n"; return; }
-    Mix_VolumeChunk(chunk, MIX_MAX_VOLUME / 2);
-    Mix_PlayChannel(-1, chunk, 0);
-    liveSfx.push_back(chunk);
+    hit->second.used = ++sfxUse;
+    Mix_PlayChannel(-1, hit->second.chunk, 0);
+    trimSfx();
 }
 
 void Player::stopMusic() {
@@ -513,6 +742,37 @@ void Player::stopMusic() {
     }
     // Mix_FreeMusic closes the memory RWops before its backing store goes away.
     musicBuffer.clear();
+}
+
+void Player::finishAudioAhead() {
+    sfxAhead.reset();
+    musicAhead.reset();
+}
+
+void Player::warmStoryAudio(size_t pc, int branch) {
+    if (!audioReady || (!sfxAhead.idle() && !musicAhead.idle())) return;
+    const auto& events = scene["events"];
+    for (size_t i = pc + 1; i < events.size() && i - pc <= 64; ++i) {
+        const auto& ev = events[i];
+        if (ev.value("gate", branch) != branch) continue;
+        const auto type = ev.value("t", "");
+        if (type == "choice" || type == "end") break;
+        if (!(type == "sfx" && sfxAhead.idle()) && !(type == "music" && musicAhead.idle())) continue;
+        const auto id = ev.value("id", "");
+        if (id == "se_Stop_AVG_loop" || id == "se_stop_AVG_applause_indoor" ||
+            id == "bgm_BGM_Pause" || id == "bgm_BGM_PAUSE" ||
+            id == "bgm_BGM_UnPause" || id == "bgm_BGM_UNPAUSE") continue;
+        const auto path = assetPath(id);
+        if (path.rfind("@pack:", 0) != 0) continue;
+        const auto entry = packEntries.find(path.substr(6));
+        if (entry == packEntries.end() || !entry->second.size) continue;
+        if (type == "sfx" && entry->second.size <= sfxAheadLimit && !sfxCache.count(path)) {
+            sfxAhead.start(path, [this, path] { return readPackedAudio(path, sfxAheadLimit); });
+        } else if (type == "music" && entry->second.size >= 64u * 1024u && entry->second.size <= musicAheadLimit) {
+            musicAhead.start(path, [this, path] { return readPackedAudio(path, musicAheadLimit); });
+        }
+        if (!sfxAhead.idle() && !musicAhead.idle()) break;
+    }
 }
 
 void Player::playMusic(const std::string& id) {
@@ -529,30 +789,19 @@ void Player::playMusic(const std::string& id) {
     if (path.empty()) return;
     stopMusic();
     if (path.rfind("@pack:", 0) == 0) {
-        const std::string key = path.substr(6);
-        auto entry = packEntries.find(key);
-        SDL_RWops* packed = openPacked(key);
-        if (packed && entry != packEntries.end() && entry->second.size <= 128 * 1024 * 1024ULL) {
-            musicBuffer.resize((size_t)entry->second.size);
-            const size_t got = SDL_RWread(packed, musicBuffer.data(), 1, musicBuffer.size());
-            SDL_RWclose(packed);
-            if (got == musicBuffer.size() && !musicBuffer.empty()) {
-                SDL_RWops* memory = SDL_RWFromConstMem(musicBuffer.data(), (int)musicBuffer.size());
-                if (memory) curMusic = Mix_LoadMUS_RW(memory, 1);
-            } else {
-                musicBuffer.clear();
-            }
-        } else if (packed) {
-            SDL_RWclose(packed);
+        if (!musicAhead.take(path, musicBuffer))
+            musicBuffer = readPackedAudio(path, 128 * 1024 * 1024ULL);
+        if (!musicBuffer.empty()) {
+            SDL_RWops* memory = SDL_RWFromConstMem(musicBuffer.data(), static_cast<int>(musicBuffer.size()));
+            if (memory) curMusic = Mix_LoadMUS_RW(memory, 1);
         }
     } else {
         curMusic = Mix_LoadMUS(path.c_str());
     }
     if (curMusic) {
-        Mix_VolumeMusic(MIX_MAX_VOLUME / 2); // gfStory-en uses volume = 0.5
+        Mix_VolumeMusic(MIX_MAX_VOLUME / 2);
         Mix_PlayMusic(curMusic, -1);
-    }
-    else std::cerr << "WARN: music " << path << ": " << Mix_GetError() << "\n";
+    } else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "music %s: %s", path.c_str(), Mix_GetError());
 }
 
 void Player::drawAll(int sayPage, const json* sayEv) {
@@ -580,9 +829,13 @@ void Player::drawAll(int sayPage, const json* sayEv) {
     // and 200 ms ease transition with a 20 px entering offset.
     for (auto& sp : stage) {
         Tex* t = getTex(sp.texKey);
-        if (!t->tex) continue;
+        if (!t->tex) { sp.entering = false; sp.fromX = sp.x; continue; }
         Uint32 now = SDL_GetTicks();
         float elapsed = std::min(1.0f, (now - sp.transitionAt) / 200.0f);
+        if (elapsed >= 1.f) {
+            sp.entering = false;
+            sp.fromX = sp.x;
+        }
         float eased = 1.0f - (1.0f - elapsed) * (1.0f - elapsed);
         float leaveElapsed = sp.leaving ? std::min(1.0f, (now - sp.leaveAt) / 200.0f) : 0.0f;
         float leaveEased = 1.0f - (1.0f - leaveElapsed) * (1.0f - leaveElapsed);
@@ -685,7 +938,6 @@ void Player::drawAll(int sayPage, const json* sayEv) {
         }
         SDL_SetTextureAlphaMod(t->tex, 255);
         SDL_SetTextureColorMod(t->tex, 255, 255, 255);
-        if (elapsed >= 1.0f) sp.entering = false;
     }
     stage.erase(std::remove_if(stage.begin(), stage.end(), [](const Sprite& sp) {
         return sp.leaving && SDL_GetTicks() - sp.leaveAt >= 200;
@@ -765,6 +1017,7 @@ void Player::drawAll(int sayPage, const json* sayEv) {
     if (showLog) drawHistory();
     if (showScript) drawScript();
     SDL_RenderPresent(ren);
+    trimImages();
 }
 
 void Player::drawChoices() {
@@ -871,12 +1124,8 @@ TTF_Font* Player::markupFont(const std::string& text) {
     int value = 50;
     try { value = std::stoi(text.substr(p + 6, end - p - 6)); } catch (...) { return font; }
     int px = std::clamp((int)std::round(20.0 * value / 50.0), 10, 40);
-    int cacheKey = cjk ? 1000 + px : px;
-    auto it = scaledFonts.find(cacheKey);
-    if (it != scaledFonts.end()) return it->second;
-    TTF_Font* f = TTF_OpenFont((cjk ? cjkFontPath : fontPath).c_str(), px);
-    scaledFonts[cacheKey] = f ? f : (cjk ? cjkFont : font);
-    return scaledFonts[cacheKey];
+    TTF_Font* f = (cjk ? cjkFonts : latinFonts).open(px);
+    return f ? f : (cjk ? cjkFont : font);
 }
 
 bool Player::containsCjk(const std::string& text) const {
@@ -895,44 +1144,71 @@ bool Player::containsCjk(const std::string& text) const {
     return false;
 }
 
-void Player::drawText(const std::string& text, TTF_Font* face, SDL_Color color, int x, int y) {
-    if (text.empty()) return;
+Tex* Player::getTextTexture(const std::string& text, TTF_Font* face, SDL_Color color) {
+    if (text.empty()) return nullptr;
     if (containsCjk(text)) {
         if (face == font) face = cjkFont;
         else if (face == nameFont) face = cjkNameFont;
         else if (face == uiFont) face = cjkUiFont;
     }
-    SDL_Surface* s = TTF_RenderUTF8_Blended(face, text.c_str(), color);
-    if (!s) return;
-    SDL_Texture* t = SDL_CreateTextureFromSurface(ren, s);
-    SDL_Rect r{ x, y, s->w, s->h };
-    SDL_RenderCopy(ren, t, nullptr, &r);
-    SDL_DestroyTexture(t);
-    SDL_FreeSurface(s);
+    const Uint32 rgba = (Uint32(color.r) << 24) | (Uint32(color.g) << 16) |
+                        (Uint32(color.b) << 8) | color.a;
+    TextKey key{face, rgba, text};
+    auto hit = textCache.find(key);
+    if (hit != textCache.end()) {
+        textAge.splice(textAge.begin(), textAge, hit->second.age);
+        return &hit->second.image;
+    }
+    SDL_Surface* surf = TTF_RenderUTF8_Blended(face, text.c_str(), color);
+    if (!surf) return nullptr;
+    Tex image{SDL_CreateTextureFromSurface(ren, surf), surf->w, surf->h};
+    SDL_FreeSurface(surf);
+    if (!image.tex) return nullptr;
+    const size_t bytes = size_t(image.w) * image.h * 4;
+    while (!textAge.empty() && (textBytes + bytes > 2u * 1024u * 1024u || textCache.size() >= 128)) {
+        auto oldest = textCache.find(textAge.back());
+        const Tex& old = oldest->second.image;
+        textBytes -= size_t(old.w) * old.h * 4;
+        SDL_DestroyTexture(old.tex);
+        textCache.erase(oldest);
+        textAge.pop_back();
+    }
+    textBytes += bytes;
+    textAge.push_front(key);
+    return &textCache.emplace(std::move(key), TextEntry{image, textAge.begin()}).first->second.image;
+}
+
+void Player::drawText(const std::string& text, TTF_Font* face, SDL_Color color, int x, int y) {
+    const Tex* image = getTextTexture(text, face, color);
+    if (!image) return;
+    SDL_Rect dst{x, y, image->w, image->h};
+    SDL_RenderCopy(ren, image->tex, nullptr, &dst);
 }
 
 void Player::drawTextPrefix(const std::string& text, int visible, TTF_Font* face,
                             SDL_Color color, int x, int y) {
-    if (text.empty()) return;
+    if (visible <= 0) return;
     if (containsCjk(text)) {
         if (face == font) face = cjkFont;
         else if (face == nameFont) face = cjkNameFont;
         else if (face == uiFont) face = cjkUiFont;
     }
-    SDL_Surface* s = TTF_RenderUTF8_Blended(face, text.c_str(), color);
-    if (!s) return;
-    SDL_Texture* texture = SDL_CreateTextureFromSurface(ren, s);
-    const std::string prefix = utf8Prefix(text, visible);
-    int revealW = 0;
-    TTF_SizeUTF8(face, prefix.c_str(), &revealW, nullptr);
-    revealW = std::clamp(revealW, 0, s->w);
-    if (revealW > 0) {
-        SDL_Rect src{0, 0, revealW, s->h};
-        SDL_Rect dst{x, y, revealW, s->h};
-        SDL_RenderCopy(ren, texture, &src, &dst);
+    const Tex* image = getTextTexture(text, face, color);
+    if (!image) return;
+    if (revealFace != face || revealText != text || revealChars != visible) {
+        revealFace = face;
+        revealText = text;
+        revealChars = visible;
+        revealWidth = 0;
+        const std::string prefix = utf8Prefix(text, visible);
+        TTF_SizeUTF8(face, prefix.c_str(), &revealWidth, nullptr);
     }
-    SDL_DestroyTexture(texture);
-    SDL_FreeSurface(s);
+    const int revealW = std::clamp(revealWidth, 0, image->w);
+    if (revealW > 0) {
+        SDL_Rect src{0, 0, revealW, image->h};
+        SDL_Rect dst{x, y, revealW, image->h};
+        SDL_RenderCopy(ren, image->tex, &src, &dst);
+    }
 }
 
 void Player::drawDialog(const std::string& name, const std::string& fullText,
@@ -984,24 +1260,29 @@ void Player::drawDialog(const std::string& name, const std::string& fullText,
         SDL_RenderDrawLine(ren, left, by + y, right, by + y);
     }
 
-    const std::string displayed = displayText(fullText);
-    TTF_Font* bodyFont = markupFont(fullText);
-    // Wrap the final text, then reveal a clipped full-line texture. Previous
-    // pixels never move and words do not jump when a later character wraps.
-    auto lines = wrapText(displayed, 630, bodyFont);
-    int lineH = TTF_FontLineSkip(bodyFont);
+    // Derive layout and style once per page, not on every animation frame.
+    if (!layoutFace || layoutRaw != fullText) {
+        layoutRaw = fullText;
+        const auto displayed = displayText(fullText);
+        layoutFace = markupFont(fullText);
+        layoutColor = markupColor(fullText);
+        layoutLines = wrapText(displayed, 630, layoutFace);
+        layoutLineHeight = TTF_FontLineSkip(layoutFace);
+        layoutLineChars.clear();
+        for (const auto& line : layoutLines) layoutLineChars.push_back(utf8Length(line));
+    }
     int ty = by + 37;
     int consumed = 0;
-    for (const auto& line : lines) {
-        if (ty + lineH > by + 122) break; // measured 88px text viewport
-        const int lineChars = utf8Length(line);
+    const auto lineCount = std::min(layoutLines.size(), size_t(85 / layoutLineHeight));
+    for (size_t i = 0; i < lineCount; ++i) {
+        const int lineChars = layoutLineChars[i];
         const int lineVisible = std::clamp(visible - consumed, 0, lineChars);
         if (lineVisible >= lineChars)
-            drawText(line, bodyFont, markupColor(fullText), contentX + 21, ty);
+            drawText(layoutLines[i], layoutFace, layoutColor, contentX + 21, ty);
         else if (lineVisible > 0)
-            drawTextPrefix(line, lineVisible, bodyFont, markupColor(fullText), contentX + 21, ty);
-        consumed += lineChars + 1; // wrapped whitespace between lines
-        ty += lineH;
+            drawTextPrefix(layoutLines[i], lineVisible, layoutFace, layoutColor, contentX + 21, ty);
+        consumed += lineChars + 1;
+        ty += layoutLineHeight;
     }
 
     // The original SVGs in StoryScene.vue, at their exact CSS/natural sizes.
@@ -1054,11 +1335,10 @@ void Player::drawToolbar() {
                 SDL_RenderDrawLine(ren, (int)cx - 4, (int)cy + dy, (int)cx - 4 + w, (int)cy + dy);
             }
         }
-        SDL_Surface* ts = TTF_RenderUTF8_Blended(uiFont, labels[i], active ? SDL_Color{255,165,0,255} : SDL_Color{255,255,255,255});
-        SDL_Texture* tt = SDL_CreateTextureFromSurface(ren, ts);
-        SDL_Rect r{ b.x + b.w - ts->w - 3, b.y + b.h - ts->h, ts->w, ts->h };
-        SDL_RenderCopy(ren, tt, nullptr, &r);
-        SDL_DestroyTexture(tt); SDL_FreeSurface(ts);
+        const auto* label = getTextTexture(labels[i], uiFont, active ? SDL_Color{255,165,0,255} : SDL_Color{255,255,255,255});
+        if (!label) continue;
+        SDL_Rect r{ b.x + b.w - label->w - 3, b.y + b.h - label->h, label->w, label->h };
+        SDL_RenderCopy(ren, label->tex, nullptr, &r);
     }
     if (autoMode) {
         drawText("X" + std::to_string(autoSpeed), uiFont, SDL_Color{255,255,255,180}, 263, 1);
@@ -1242,12 +1522,15 @@ void Player::setup() {
     audioReady = Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 4096) == 0;
     if (!audioReady) std::cerr << "WARN: audio disabled: " << Mix_GetError() << "\n";
     CHECK(TTF_Init() == 0, "ttf");
-    font = TTF_OpenFont(fontPath.c_str(), 20);
-    nameFont = TTF_OpenFont(fontPath.c_str(), 21);
-    uiFont = TTF_OpenFont(fontPath.c_str(), 12);
-    cjkFont = TTF_OpenFont(cjkFontPath.c_str(), 20);
-    cjkNameFont = TTF_OpenFont(cjkFontPath.c_str(), 21);
-    cjkUiFont = TTF_OpenFont(cjkFontPath.c_str(), 12);
+    latinFonts.buffer();
+    cjkFonts.buffer();
+    profileAssets = SDL_getenv("GFLVN_PROFILE_ASSETS") != nullptr;
+    font = latinFonts.open(20);
+    nameFont = latinFonts.open(21);
+    uiFont = latinFonts.open(12);
+    cjkFont = cjkFonts.open(20);
+    cjkNameFont = cjkFonts.open(21);
+    cjkUiFont = cjkFonts.open(12);
     CHECK(font && nameFont && uiFont && cjkFont && cjkNameFont && cjkUiFont, "font load");
 #ifdef GFLVN_VITA
     SDL_GameControllerOpen(0);   // vita buttons arrive as controller events
@@ -1288,6 +1571,48 @@ int Player::run() {
     int rc = 0;
     int activeBranch = 0;
 
+    // Present can already wait for vsync. Include rendering in the time budget
+    // and service input even during scripted holds and fades.
+    auto transition = [&](Uint32 duration, auto frame) {
+        const Uint32 start = SDL_GetTicks();
+        while (running) {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+                if (e.type == SDL_QUIT) { running = false; rc = -1; return; }
+                if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) ||
+                    (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_START)) {
+                    running = false; rc = -2; return;
+                }
+                if ((e.type == SDL_KEYDOWN && !e.key.repeat &&
+                     (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_SPACE || e.key.keysym.sym == SDLK_x)) ||
+                    (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_A) ||
+                    e.type == SDL_MOUSEBUTTONDOWN || isFrontFingerDown(e)) return;
+            }
+            const Uint32 before = SDL_GetTicks();
+            const Uint32 elapsed = before - start;
+            if (elapsed >= duration) return;
+            frame(1.f - float(elapsed) / duration);
+            const Uint32 spent = SDL_GetTicks() - before;
+            const Uint32 interval = std::min<Uint32>(16, duration - elapsed);
+            if (spent < interval) SDL_Delay(interval - spent);
+        }
+    };
+    auto fade = [&](Uint32 ms, const json* line) {
+        const Uint8 initial = blackAlpha;
+        transition(ms, [&](float remaining) {
+            blackAlpha = Uint8(initial * remaining);
+            drawAll(sayPage, line);
+        });
+        blackAlpha = 0;
+    };
+
+    // A final redraw must land after the 200 ms tween, even on a short
+    // line or a choice with no input events.
+    auto stageMoving = [&]() {
+        return std::any_of(stage.begin(), stage.end(), [](const Sprite& sp) {
+            return sp.leaving || sp.entering || sp.x != sp.fromX;
+        });
+    };
     while (running && pc < events.size()) {
         const auto& ev = events[pc];
         std::string t = ev.value("t", "");
@@ -1295,30 +1620,22 @@ int Player::run() {
             pc++;
             continue;
         }
-        if (t == "start") { pc++; continue; }
+        if (t == "start") { warmStoryAudio(pc, activeBranch); pc++; continue; }
         if (t == "end") break;
 
         if (t == "bg") {
             int delayMs = ev.value("delay_ms", 0);
             if (delayMs > 0) {
                 drawAll(sayPage, sayEv);
-                SDL_Delay((Uint32)delayMs);
+                transition(delayMs, [](float) {});
+                if (!running) break;
             }
             bgId = ev["id"];
             if (ev.value("transition", "") == "slow_fade") {
-                for (int a = 255; a >= 0; a -= 4) {
-                    blackAlpha = (Uint8)a;
-                    drawAll(sayPage, nullptr);
-                    SDL_Delay(16);
-                }
-                blackAlpha = 0;
+                blackAlpha = 255;
+                fade(1000, nullptr);
             } else if (blackAlpha > 0 && !ev.contains("transition")) {
-                for (int a = blackAlpha; a >= 0; a -= 8) {
-                    blackAlpha = (Uint8)a;
-                    drawAll(sayPage, sayEv);
-                    SDL_Delay(16); // CSS background opacity transition: 0.5s
-                }
-                blackAlpha = 0;
+                fade(500, sayEv);
             }
         } else if (t == "music") {
             playMusic(ev["id"]);
@@ -1340,14 +1657,17 @@ int Player::run() {
             std::string k = ev.value("kind", "");
             if (k == "black_on") blackAlpha = 255;
             else if (k == "fade_from_black") {
-                for (int a = 255; a >= 0; a -= 4) { blackAlpha = a; drawAll(sayPage, sayEv); SDL_Delay(16); }
-                blackAlpha = 0;
+                blackAlpha = 255;
+                fade(1000, sayEv);
             } else if (k == "shake") {
                 shakeUntil = SDL_GetTicks() + 600;
-                while (SDL_GetTicks() < shakeUntil) { drawAll(sayPage, sayEv); SDL_Delay(16); }
+                transition(600, [&](float) { drawAll(sayPage, sayEv); });
                 shakeUntil = 0;
             } else if (k == "flash" || k == "flash_white" || k == "blink") {
-                for (int a = 220; a >= 0; a -= 20) { flashAlpha = (Uint8)a; drawAll(sayPage, sayEv); SDL_Delay(16); }
+                transition(192, [&](float remaining) {
+                    flashAlpha = Uint8(220 * remaining);
+                    drawAll(sayPage, sayEv);
+                });
                 flashAlpha = 0;
             } else if (k == "eyes_open") {
                 // The preceding bg event has already selected the image, but
@@ -1355,11 +1675,10 @@ int Player::run() {
                 // mask in place. Reveal the image through the eyelid aperture
                 // instead of fading the full background before this effect.
                 blackAlpha = 0;
-                for (int h = SCREEN_H / 2; h >= 0; h -= 10) {
-                    eyeMaskHeight = h;
+                transition(448, [&](float remaining) {
+                    eyeMaskHeight = int(SCREEN_H / 2 * remaining);
                     drawAll(sayPage, nullptr);
-                    SDL_Delay(16);
-                }
+                });
                 eyeMaskHeight = 0;
             } else if (k == "memory_mask_on") {
                 memoryMaskOn = true;
@@ -1446,11 +1765,20 @@ int Player::run() {
                     choiceIndex = std::clamp(choiceIndex, 0, std::max(0, count - 1));
                     drawAll(sayPage, sayEv);
                 }
-                SDL_Delay(50);
+                if (!chosen && running) {
+                    const bool moving = stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn;
+                    if (moving) drawAll(sayPage, sayEv);
+                    SDL_Delay(moving ? 16 : 50);
+                }
             }
-            if (chosen) activeBranch = choiceIndex + 1;
+            if (chosen) {
+                activeBranch = choiceIndex + 1;
+                warmStoryAudio(pc, activeBranch);
+            }
             choiceEv = nullptr;
         } else if (t == "say") {
+            warmStoryAudio(pc, activeBranch);
+            startPrefetch(pc, activeBranch);
             // wait for advance through all pages of this line
             bool lineDone = false;
             autoPageAt = SDL_GetTicks();
@@ -1557,7 +1885,8 @@ int Player::run() {
                                 charStartedAt = SDL_GetTicks();
                             }
                         }
-                        if (!lineDone) drawAll(sayPage, sayEv);
+                        if (lineDone) break;
+                        drawAll(sayPage, sayEv);
                     }
                 }
                 Uint32 now = SDL_GetTicks();
@@ -1591,7 +1920,7 @@ int Player::run() {
                     }
                 }
                 if (running && !lineDone && !showLog && !showScript && !textAnimating &&
-                    (callSessionActive || snowOn || sparksOn || flamesOn) &&
+                    (stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn) &&
                     now - lastFrameAt >= 33) {
                     drawAll(sayPage, sayEv);
                     lastFrameAt = now;
@@ -1610,8 +1939,8 @@ int Player::run() {
                         if (!lineDone) drawAll(sayPage, sayEv);
                     }
                 }
-                const bool moving = textAnimating || callSessionActive || snowOn || sparksOn || flamesOn;
-                SDL_Delay(moving ? 16 : 50);
+                const bool moving = textAnimating || stageMoving() || callSessionActive || snowOn || sparksOn || flamesOn;
+                if (!lineDone && running) SDL_Delay(moving ? 16 : 50);
             }
             // record full line in backlog
             std::string joined;
@@ -1626,6 +1955,8 @@ int Player::run() {
         callSessionActive = false;
         playSfx("se_AVG_tele_disconnect");
     }
+    finishPrefetch();
+    finishAudioAhead();
     if (rc == 0 && !autoAdvance && !currentSceneId.empty()) {
         startedScenes.insert(currentSceneId);
         readScenes.insert(currentSceneId);
@@ -1688,16 +2019,23 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         heldDirection = 0;
         dirty = true;
     };
-    auto filteredIndices = [&]() {
-        std::vector<int> out;
+    std::vector<int> out;
+    std::string lastQuery;
+    bool filterReady = false;
+    auto filteredIndices = [&]() -> const std::vector<int>& {
+        if (filterReady && query == lastQuery) return out;
+        filterReady = true;
+        lastQuery = query;
+        out.clear();
         std::string needle = query;
         std::transform(needle.begin(), needle.end(), needle.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
         for (int i = 0; i < (int)names.size(); ++i) {
+            if (needle.empty()) { out.push_back(i); continue; }
             std::string label = names[i];
             std::transform(label.begin(), label.end(), label.begin(),
                            [](unsigned char c) { return (char)std::tolower(c); });
-            if (needle.empty() || label.find(needle) != std::string::npos) out.push_back(i);
+            if (label.find(needle) != std::string::npos) out.push_back(i);
         }
         return out;
     };
@@ -1709,7 +2047,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         }
     };
     while (true) {
-        const std::vector<int> filtered = filteredIndices();
+        const auto& filtered = filteredIndices();
         sel = std::clamp(sel, 0, std::max(0, (int)filtered.size() - 1));
         const int actualSel = filtered.empty() ? -1 : filtered[sel];
         const int visibleRows = std::max(1, (SCREEN_H - y0 - 34) / rowH);
@@ -1737,11 +2075,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         SDL_Rect drawer{0, 0, w, SCREEN_H};
         SDL_RenderFillRect(ren, &drawer);
         if (!title.empty()) {
-            SDL_Surface* ts = TTF_RenderUTF8_Blended(nameFont, title.c_str(), SDL_Color{ 255, 255, 255, 255 });
-            SDL_Texture* tt = SDL_CreateTextureFromSurface(ren, ts);
-            SDL_Rect r{ 24, 22, ts->w, ts->h };
-            SDL_RenderCopy(ren, tt, nullptr, &r);
-            SDL_DestroyTexture(tt); SDL_FreeSurface(ts);
+            drawText(title, nameFont, SDL_Color{255,255,255,255}, 24, 22);
         }
         // StoryList's search control and the drawer separator.
         SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
@@ -1773,11 +2107,10 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                 drawText(marker, uiFont, status == 2 ? SDL_Color{99,226,183,255} : SDL_Color{145,145,152,255},
                          row.x + 18, row.y + 13);
             }
-            SDL_Surface* ts = TTF_RenderUTF8_Blended(uiFont, names[(size_t)actual].c_str(), c);
-            SDL_Texture* tt = SDL_CreateTextureFromSurface(ren, ts);
-            SDL_Rect r{ row.x + (descendants.empty() ? 24 : 50), row.y + (row.h - ts->h) / 2, ts->w, ts->h };
-            SDL_RenderCopy(ren, tt, nullptr, &r);
-            SDL_DestroyTexture(tt); SDL_FreeSurface(ts);
+            const auto* label = getTextTexture(names[actual], uiFont, c);
+            if (!label) continue;
+            SDL_Rect r{ row.x + (descendants.empty() ? 24 : 50), row.y + (row.h - label->h) / 2, label->w, label->h };
+            SDL_RenderCopy(ren, label->tex, nullptr, &r);
         }
         if ((int)filtered.size() > visibleRows) {
             std::string page = std::to_string(sel + 1) + " / " + std::to_string(filtered.size());
@@ -1801,6 +2134,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
             }
         }
         SDL_RenderPresent(ren);
+        trimImages();
         dirty = false;
         if (SDL_getenv("GFLVN_SHOT_MENU")) {
             captureShot();
@@ -1827,7 +2161,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                     if (searchFocused) { closeSearch(true); sel = 0; }
                     else { moveSelection(1); heldDirection = 1; nextRepeatAt = SDL_GetTicks() + 320; }
                 }
-                const std::vector<int> current = filteredIndices();
+                const auto& current = filteredIndices();
                 int actual = current.empty() ? -1 : current[std::clamp(sel, 0, (int)current.size() - 1)];
                 if (e.key.keysym.sym == SDLK_s && !searchFocused && actual >= 0 && actual < (int)descendants.size()) {
                     toggleRead(descendants[actual]); dirty = true;
@@ -1854,7 +2188,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
                     if (searchFocused) { closeSearch(true); sel = 0; }
                     else { moveSelection(1); heldDirection = 1; nextRepeatAt = SDL_GetTicks() + 320; }
                 }
-                const std::vector<int> current = filteredIndices();
+                const auto& current = filteredIndices();
                 int actual = current.empty() ? -1 : current[std::clamp(sel, 0, (int)current.size() - 1)];
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_X && !searchFocused && actual >= 0 && actual < (int)descendants.size()) {
                     toggleRead(descendants[actual]); dirty = true;
@@ -1896,7 +2230,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
             moveSelection(heldDirection);
             nextRepeatAt = now + 65;
         }
-        SDL_Delay(heldDirection ? 10 : 75);
+        if (!dirty) SDL_Delay(heldDirection ? 10 : 25);
     }
 }
 

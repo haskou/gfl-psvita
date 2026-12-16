@@ -8,6 +8,7 @@ add_executable(gflvn main.cpp)
 target_include_directories(gflvn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(VITA)
+  target_sources(gflvn PRIVATE vita_memory.cpp)
   include("${VITASDK}/share/vita.cmake" REQUIRED)
   target_compile_definitions(gflvn PRIVATE GFLVN_VITA)
   # vitasdk: ports install flat libs + headers under include/<lib>, no cmake configs

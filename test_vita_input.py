@@ -47,9 +47,9 @@ def test_story_circle_toggles_clean_view_and_square_opens_history():
 
 
 def test_story_text_is_two_pixels_larger_without_growing_menu_text():
-    assert "TTF_OpenFont(fontPath.c_str(), 20)" in SOURCE
-    assert "TTF_OpenFont(fontPath.c_str(), 21)" in SOURCE
-    assert "TTF_OpenFont(fontPath.c_str(), 12)" in SOURCE
+    assert "latinFonts.open(20)" in SOURCE
+    assert "latinFonts.open(21)" in SOURCE
+    assert "latinFonts.open(12)" in SOURCE
     assert "std::round(20.0 * value / 50.0)" in SOURCE
 
 

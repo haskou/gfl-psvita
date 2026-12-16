@@ -36,3 +36,10 @@ is not affiliated with or endorsed by MICA Team, Sunborn, or Darkwinter.
 The extraction pipeline expects users to obtain game data themselves. The
 `assets/` directory and generated VPK files are intentionally excluded from
 version control.
+
+## Vita performance improvements
+
+Image, text and sound caches, background loading, font buffering, Vita memory
+settings and native tests are adapted from the MIT-licensed
+[ATSPwang618/gfl-psvita-RE](https://github.com/ATSPwang618/gfl-psvita-RE/tree/c82e7ab)
+fork. The MIT license is included in LICENSE.

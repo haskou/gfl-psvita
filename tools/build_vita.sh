@@ -15,11 +15,11 @@ cp runtime/fonts/*.ttf "$STAGE/fonts/"
 cp LICENSE THIRD_PARTY_NOTICES.md "$STAGE/licenses/"
 cp runtime/OFL.txt runtime/APACHE-2.0.txt "$STAGE/licenses/"
 
-cmake -B /build -S runtime \
+cmake -B /build -S runtime -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" > /dev/null
 make -C /build -j"$(nproc)"
 
-vita-mksfoex -s TITLE_ID=GFLVN0001 -s APP_VER="00.11" "Girl's Frontline" /build/param.sfo
+vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0001 -s APP_VER="00.11" "Girl's Frontline" /build/param.sfo
 vita-pack-vpk -s /build/param.sfo -b /build/gflvn.self /build/gflvn.vpk \
     -a "$STAGE/manifest.json=manifest.json" \
     -a "$STAGE/chapters.json=chapters.json" \

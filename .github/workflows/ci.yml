@@ -39,3 +39,15 @@ jobs:
           -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build build/desktop --parallel 2
+      - name: Test threaded audio reads and buffered fonts
+        run: |
+          for test in audio_ahead font_source; do
+            g++ -std=c++17 -Iruntime $(sdl2-config --cflags) tests/native/$test.cpp \
+              -o build/$test -lSDL2_ttf $(sdl2-config --libs)
+            build/$test runtime/fonts/NotoSansHans-Regular.ttf
+          done
+      - name: Test controls during scripted delays
+        run: |
+          g++ -std=c++17 -Iruntime $(sdl2-config --cflags) tests/native/transitions.cpp \
+            -o build/transitions -lSDL2_image -lSDL2_mixer -lSDL2_ttf $(sdl2-config --libs)
+          build/transitions

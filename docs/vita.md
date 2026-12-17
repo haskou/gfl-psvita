@@ -1,4 +1,4 @@
-# Vita 0.12.0 Beta
+# Vita 0.12.0
 
 The full English VPK uses **GFLVN0001** and reads its story pack directly
 from the installation. Installing over a prior build replaces that application.

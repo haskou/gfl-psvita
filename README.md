@@ -1,6 +1,6 @@
 # Girls' Frontline Story Player for PS Vita
 
-**0.12.0 Beta** · [Vita setup](docs/vita.md) · [Controls](#controls) · [Build from source](#requirements) · [Report a freeze](#report-a-freeze)
+**0.12.0** · [Vita setup](docs/vita.md) · [Controls](#controls) · [Build from source](#requirements) · [Report a freeze](#report-a-freeze)
 
 Read Girls' Frontline stories on PlayStation Vita at 960 × 544. Browse
 chapters, search the current list, follow dialogue choices and replay scenes
@@ -40,7 +40,7 @@ pagination, Chinese import tools, font and audio buffering, sprite fallback
 and VitaDeck/CatLog diagnostics. See [third-party notices](THIRD_PARTY_NOTICES.md)
 for full credits.
 
-## Beta testing
+## Testing
 
 The English test VPK passed integrity checks for all 3,582 original scenes
 and 283 additional native textures. Four scenes completed automated playback

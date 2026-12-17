@@ -71,7 +71,7 @@ def test_vita_logging_is_console_only():
             assert marker not in text, (path, marker)
     assert not (ROOT / 'runtime/console_diag.cpp').exists()
     assert 'SDL_Log("%s %s: read=' in SOURCE
-    assert 'std::ofstream file(progressPath' in SOURCE  # saves are not logs
+    assert 'gflvn::replaceSave(progressPath, data.dump())' in SOURCE  # saves are not logs
 
 
 def test_slow_story_samples_exclude_dialogue_input_wait():

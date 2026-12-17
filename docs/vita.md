@@ -1,9 +1,14 @@
-# Vita 0.12.0
+# Vita 0.13.0
 
 The full English VPK uses **GFLVN0001** and reads its story pack directly
 from the installation. Installing over a prior build replaces that application.
-Progress remains in `ux0:data/GFLVN0001/progress.json`. Back up this file
-before testing. The existing progress format tracks started and read scenes.
+Back up `ux0:data/GFLVN0001/` before updating. The player reads the previous
+`progress.json` and keeps started and read scenes alongside your favorites.
+The separate `resume.json` holds one automatic checkpoint. Continue restores
+the latest dialogue page or choice and the current branch. Music restarts
+from the beginning of the track. The backlog starts fresh. Starting another
+scene replaces the checkpoint at its first dialogue or choice. Completing
+the scene clears its checkpoint. Press R in a story to toggle a favorite.
 
 ## Search and playback
 
@@ -54,7 +59,7 @@ docker run --rm -v "$PWD:/src" gflvn-build-vita sh tools/vita/build_vita.sh /src
 The texture budget is extra storage in the pack, independent of the runtime
 cache limit. Selection counts each image once per scene and skips costly
 padding. Check `build/bc/dxt-audit.json` for individual sizes. The output is
-`build/gflvn-0.12.0.vpk`. Without the patched SDL library, the player
+`build/gflvn-0.13.0.vpk`. Without the patched SDL library, the player
 continues using the original images.
 
 ## Optional external-data build

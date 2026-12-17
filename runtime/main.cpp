@@ -6,6 +6,7 @@
 #include <SDL_ttf.h>
 
 #include "runtime_log.h"
+#include "save_store.h"
 #include "font_source.h"
 #include "audio_ahead.h"
 #include "data_pack_check.h"
@@ -170,7 +171,9 @@ public:
         chinese = manifest.value("language", "en-US") == "zh-CN";
     }
 
-    bool loadScene(const std::string& path) {
+    const std::string& resumeId() const { return bookmark.scene; }
+    bool favorite(const std::string& id) const { return favorites.count(id) != 0; }
+    bool loadScene(const std::string& path, bool resume = false) {
         sceneLoadStarted = gflvnlog::milliseconds();
         gflvnlog::Line("INFO") << "scene-begin path=" << path;
         if (!autoAdvance) drawSceneLoading();
@@ -179,6 +182,13 @@ public:
         const auto prepareAt = gflvnlog::milliseconds();
         gflvnlog::Line("INFO") << "scene-read ms=" << prepareAt - readAt;
         currentSceneId = scene.value("id", "");
+        storyTrack.clear();
+        musicPaused = false;
+        resuming = resume && bookmark.scene == currentSceneId && !currentSceneId.empty() &&
+            bookmark.eventCount == scene["events"].size() && bookmark.event < bookmark.eventCount &&
+            (bookmark.kind == "say" || bookmark.kind == "choice") &&
+            scene["events"][bookmark.event].value("t", "") == bookmark.kind &&
+            scene["events"][bookmark.event].value("gate", bookmark.branch) == bookmark.branch;
         reportedSprites.clear();
         preparedDialogue.assign(scene["events"].size(), false);
         scriptLines.clear();
@@ -347,6 +357,12 @@ private:
     Uint32 callTransitionAt = 0;
     std::set<std::string> startedScenes;
     std::set<std::string> readScenes;
+    std::set<std::string> favorites;
+    gflvn::Bookmark bookmark;
+    gflvn::PageWriter writer;
+    bool resuming = false, musicPaused = false;
+    std::string storyTrack, resumePath;
+    bool toggleFavorite(const SDL_Event& e);
     std::string progressPath;
     std::string currentSceneId;
     uint64_t sceneLoadStarted = 0;
@@ -1042,16 +1058,20 @@ void Player::startTitleMusic() {
 void Player::playMusic(const std::string& id) {
     if (!audioReady) return;
     if (id == "bgm_BGM_Pause" || id == "bgm_BGM_PAUSE") {
+        musicPaused = true;
         Mix_PauseMusic();
         return;
     }
     if (id == "bgm_BGM_UnPause" || id == "bgm_BGM_UNPAUSE") {
+        musicPaused = false;
         Mix_ResumeMusic();
         return;
     }
     std::string path = assetPath(id);
     if (path.empty()) return;
     const auto musicAt = gflvnlog::milliseconds();
+    storyTrack = id;
+    musicPaused = false;
     gflvnlog::Line("INFO") << "music-begin id=" << id;
     stopMusic();
     bool prefetched = false;
@@ -1324,6 +1344,15 @@ void Player::drawAll(int sayPage, const json* sayEv) {
                              {HintButton::Circle, tr("Hide UI", u8"隐藏界面")},
                              {HintButton::Start, tr("Menu", u8"返回菜单")}});
         }
+    }
+    if ((sayEv || choiceEv) && !storyUiHidden && !showScript && !showLog && !currentSceneId.empty()) {
+        const bool saved = favorite(currentSceneId);
+        SDL_Rect button{SCREEN_W - 132, 6, 124, 29};
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ren, 15, 20, 27, 220);
+        SDL_RenderFillRect(ren, &button);
+        drawText(saved ? tr("R  /  Favorited", u8"R  /  已收藏") : tr("R  /  Favorite", u8"R  /  收藏"),
+                 uiFont, saved ? SDL_Color{248,195,100,255} : SDL_Color{237,241,243,255}, button.x + 12, 12);
     }
     const auto presentAt = gflvnlog::milliseconds();
     SDL_RenderPresent(ren);
@@ -1960,22 +1989,43 @@ int Player::toolbarHit(int mx, int my) {
 
 void Player::loadProgress() {
     if (progressPath.empty()) return;
-    std::ifstream file(progressPath);
-    if (!file) return;
+    resumePath = progressPath.substr(0, progressPath.find_last_of('/') + 1) + "resume.json";
+    const json data = gflvn::readSave(progressPath);
+    auto loadSet = [&](const char* key, std::set<std::string>& ids) {
+        if (!data.contains(key) || !data[key].is_array()) return;
+        for (const auto& id : data[key]) if (id.is_string()) ids.insert(id.get<std::string>());
+    };
+    loadSet("started", startedScenes);
+    loadSet("read", readScenes);
+    loadSet("favorites", favorites);
     try {
-        json data; file >> data;
-        for (const auto& id : data.value("started", json::array())) startedScenes.insert(id.get<std::string>());
-        for (const auto& id : data.value("read", json::array())) readScenes.insert(id.get<std::string>());
-    } catch (const std::exception& e) {
-        gflvnlog::Line("WARN") << "WARN invalid progress file: " << e.what() << "\n";
+        const auto page = gflvn::readSave(resumePath);
+        if (!page.empty()) bookmark = page.get<gflvn::Bookmark>();
+    } catch (const json::exception&) {
+        gflvnlog::write("WARN", "Ignoring an invalid resume point");
     }
 }
 
 void Player::saveProgress() {
     if (autoAdvance || progressPath.empty()) return;
-    json data = {{"version", 1}, {"started", startedScenes}, {"read", readScenes}};
-    std::ofstream file(progressPath, std::ios::trunc);
-    if (file) file << data.dump(1) << "\n";
+    json data = {{"version", 2}, {"started", startedScenes}, {"read", readScenes}, {"favorites", favorites}};
+    if (!gflvn::replaceSave(progressPath, data.dump()))
+        gflvnlog::write("WARN", "Could not save reading progress");
+}
+
+bool Player::toggleFavorite(const SDL_Event& e) {
+    if (currentSceneId.empty() || showLog || showScript || storyUiHidden) return false;
+    bool toggle = (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_b) ||
+        (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+    if (isFrontFingerDown(e) || e.type == SDL_MOUSEBUTTONDOWN) {
+        const auto x = e.type == SDL_MOUSEBUTTONDOWN ? e.button.x : int(e.tfinger.x * SCREEN_W);
+        const auto y = e.type == SDL_MOUSEBUTTONDOWN ? e.button.y : int(e.tfinger.y * SCREEN_H);
+        toggle = x >= SCREEN_W - 136 && y < 42;
+    }
+    if (!toggle) return false;
+    if (!favorites.erase(currentSceneId)) favorites.insert(currentSceneId);
+    saveProgress();
+    return true;
 }
 
 int Player::readStatus(const std::vector<std::string>& scenes) const {
@@ -2087,7 +2137,11 @@ void Player::setup(json verifiedIndex) {
         progressPath = saveDir + "/progress.json";
         loadProgress();
 #else
+#ifdef GFLVN_NATIVE_TEST
+        char* pref = SDL_strdup((root + "/").c_str());
+#else
         char* pref = SDL_GetPrefPath("GFLVN", "GirlsFrontline");
+#endif
         if (pref) {
             progressPath = std::string(pref) + "progress.json";
             SDL_free(pref);
@@ -2107,6 +2161,32 @@ int Player::run() {
     bool running = true;
     int rc = 0;
     int activeBranch = 0;
+    size_t stageEvent = 0;
+    if (resuming) {
+        pc = bookmark.event;
+        activeBranch = bookmark.branch;
+        if (!events[pc].contains("stage") && bookmark.stageEvent < pc &&
+            events[bookmark.stageEvent].contains("stage")) {
+            stageEvent = bookmark.stageEvent;
+            syncStage(events[stageEvent]["stage"], stageEvent);
+        }
+        bgId = bookmark.background;
+        nightOn = bookmark.night;
+        memoryMaskOn = bookmark.mask;
+        snowOn = bookmark.snow;
+        sparksOn = bookmark.sparks;
+        flamesOn = bookmark.flames;
+        blackAlpha = bookmark.black ? 255 : 0;
+        if (!bookmark.track.empty()) playMusic(bookmark.track);
+        if (bookmark.paused) playMusic("bgm_BGM_Pause");
+    }
+    auto checkpoint = [&]() {
+        if (autoAdvance || currentSceneId.empty() || resumePath.empty()) return;
+        bookmark = {currentSceneId, events[pc].value("t", ""), bgId, storyTrack,
+                    pc, events.size(), sayPage, activeBranch, nightOn, memoryMaskOn,
+                    snowOn, sparksOn, flamesOn, blackAlpha != 0, musicPaused, stageEvent};
+        writer.save(resumePath, bookmark);
+    };
     // Present can already wait for vsync. Include rendering in the time budget
     // and service input even during scripted holds and fades.
     auto transition = [&](Uint32 duration, auto frame) {
@@ -2237,10 +2317,14 @@ int Player::run() {
                 ++pc;
                 continue;
             }
-            sayEv = &ev; sayPage = 0; visibleChars = 0; textAnimating = true;
+            sayEv = &ev;
+            sayPage = resuming ? std::clamp(bookmark.page, 0, int(pages->size()) - 1) : 0;
+            visibleChars = 0;
+            textAnimating = true;
         } else if (t == "choice") {
             if (ev.contains("stage")) syncStage(ev["stage"], pc);
             storyUiHidden = false;
+            sayPage = 0;
             choiceEv = &ev;
             choiceIndex = 0;
         }
@@ -2248,7 +2332,12 @@ int Player::run() {
         // gfStory-en consumes background/audio/class updates until it reaches
         // a text or selection boundary. Do the same: never present transient
         // show/hide states between two user-visible lines.
-        if (t == "say" || t == "choice") drawAll(sayPage, sayEv);
+        if (t == "say" || t == "choice") {
+            if (ev.contains("stage")) stageEvent = pc;
+            resuming = false;
+            drawAll(sayPage, sayEv);
+            checkpoint();
+        }
         const auto eventDoneAt = gflvnlog::milliseconds();
         if (reportSlow(eventDoneAt, eventAt, lastSlowEvent)) {
             gflvnlog::Line("INFO") << "story-slow-event scene=" << currentSceneId << " event=" << pc
@@ -2276,6 +2365,7 @@ int Player::run() {
             while (!chosen && running) {
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) {
+                    if (toggleFavorite(e)) { drawAll(sayPage, sayEv); continue; }
                     if (e.type == SDL_QUIT) { running = false; rc = -1; break; }
                     if (e.type == SDL_KEYDOWN) {
                         if (e.key.keysym.sym == SDLK_ESCAPE) { running = false; rc = -2; break; }
@@ -2310,6 +2400,7 @@ int Player::run() {
                     }
                     int count = (int)(*choiceEv)["options"].size();
                     choiceIndex = std::clamp(choiceIndex, 0, std::max(0, count - 1));
+                    if (chosen || !running) break;
                     drawAll(sayPage, sayEv);
                 }
                 const Uint32 now = SDL_GetTicks();
@@ -2339,6 +2430,7 @@ int Player::run() {
             while (!lineDone && running) {
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) {
+                    if (toggleFavorite(e)) { drawAll(sayPage, sayEv); continue; }
                     bool adv = false;
                     if (e.type == SDL_QUIT) { running = false; rc = -1; }
                     else if (e.type == SDL_KEYDOWN) {
@@ -2432,6 +2524,7 @@ int Player::run() {
                             if (sayPage >= (int)(*sayEv)["text"].size()) lineDone = true;
                             else {
                                 visibleChars = 0;
+                                checkpoint();
                                 pageChars = pageLength();
                                 textAnimating = true;
                                 charStartedAt = SDL_GetTicks();
@@ -2486,6 +2579,7 @@ int Player::run() {
                         if (sayPage >= (int)(*sayEv)["text"].size()) lineDone = true;
                         else {
                             visibleChars = 0;
+                            checkpoint();
                             pageChars = pageLength();
                             textAnimating = true;
                             charStartedAt = now;
@@ -2515,6 +2609,10 @@ int Player::run() {
     if (rc == 0 && !autoAdvance && !currentSceneId.empty()) {
         startedScenes.insert(currentSceneId);
         readScenes.insert(currentSceneId);
+        if (bookmark.scene == currentSceneId) {
+            bookmark = {};
+            writer.save(resumePath, json::object());
+        }
         saveProgress();
     }
     // This runtime returns to story selection after a scene or Menu press.
@@ -2705,7 +2803,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
     if (!SDL_getenv("GFLVN_SHOT_MENU")) startTitleMusic();
     int sel = 0;
     const Tex* titleImage = titlePage ? loadTitleArt() : nullptr;
-    const SDL_Rect drawer = titlePage ? SDL_Rect{24, 130, 320, 392} : SDL_Rect{22, 18, 392, 508};
+    const SDL_Rect drawer = titlePage ? SDL_Rect{24, 30, 365, 492} : SDL_Rect{22, 18, 392, 508};
     const int rowH = titlePage ? 33 : 39;
     const SDL_Rect searchBox{drawer.x + 16, drawer.y + 59, drawer.w - 32, 27};
     const int y0 = drawer.y + 92;
@@ -2859,11 +2957,11 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         drawText(query.empty() ? tr("Search", u8"搜索") : query, uiFont,
                  query.empty() ? muted : ink, searchBox.x + 8, searchBox.y + 5);
         SDL_RenderSetClipRect(ren, nullptr);
-        if (titlePage) drawText("0.12  /  Haskō + ATSPwang618", uiFont, muted, listX, footer + 2);
+        if (titlePage) drawText("0.13  /  Haskō + ATSPwang618", uiFont, muted, listX, footer + 2);
         for (int i = first; i < last; ++i) {
             const int y = y0 + (i - first) * rowH;
             if (i + 1 < last) fill({listX + 10, y + rowH - 1, listWidth - 20, 1}, {161,174,186,34});
-            const bool showMarker = rows[i] < (int)descendants.size();
+            const bool showMarker = rows[i] < (int)descendants.size() && !descendants[rows[i]].empty();
             if (showMarker) {
                 const int status = readStatus(descendants[rows[i]]);
                 const SDL_Rect marker{listX + 13, y + (rowH - 7) / 2, 7, 7};
@@ -3304,16 +3402,53 @@ int main(int argc, char** argv) {
     }
     if (chapterTree.contains("categories") && !chapterTree["categories"].empty()) {
         const auto& categories = chapterTree["categories"];
+        // Resolve IDs only through the current catalog. A removed scene or
+        // a stale save must never turn into an arbitrary file path.
+        std::map<std::string, std::string> catalog;
+        for (const auto& category : categories)
+            for (const auto& chapter : category["chapters"])
+                for (const auto& story : chapter["stories"])
+                    for (const auto& file : story["files"]) {
+                        auto label = chapter.value("name", "") + " / " + story.value("name", "");
+                        if (story["files"].size() > 1) label += " / " + file.value("label", "");
+                        catalog.emplace(file.at("id").get<std::string>(), label);
+                    }
         while (true) {
             std::vector<std::string> categoryLabels;
             std::vector<std::vector<std::string>> categoryScenes;
+            const bool canResume = catalog.count(p.resumeId()) != 0;
+            if (canResume) categoryLabels.push_back(std::string(p.tr("Continue", u8"继续")) + " / " + catalog.at(p.resumeId()));
+            std::vector<std::string> favNames, favIds;
+            for (const auto& [id, label] : catalog) if (p.favorite(id)) {
+                favNames.push_back(label);
+                favIds.push_back(id);
+            }
+            const int favRow = int(categoryLabels.size());
+            categoryLabels.push_back(std::string(p.tr("Favorites", u8"收藏")) + "  (" + std::to_string(favIds.size()) + ")");
+            const int offset = int(categoryLabels.size());
+            categoryScenes.resize(offset);
             for (const auto& category : categories)
                 categoryLabels.push_back(">  " + category.value("name", ""));
             for (const auto& category : categories) categoryScenes.push_back(sceneIds(category));
             int categoryIndex = p.pickScene(categoryLabels, p.tr("Story Selection", u8"剧情选择"), categoryScenes,
                                              {}, {}, "", "", false);
             if (categoryIndex < 0) break;
-            const auto& category = categories[categoryIndex];
+            if (canResume && categoryIndex == 0) {
+                p.loadScene(root + "/scenes/" + p.resumeId() + ".ir.json", true);
+                if (p.run() == -1) return 0;
+                continue;
+            }
+            if (categoryIndex == favRow) {
+                const int favoriteIndex = p.pickScene(favNames, favIds.empty()
+                    ? p.tr("Press R in a story to add it", u8"剧情中按 R 收藏") : p.tr("Favorites", u8"收藏"));
+                if (favoriteIndex >= 0) {
+                    const auto& id = favIds[favoriteIndex];
+                    p.loadScene(root + "/scenes/" + id + ".ir.json", id == p.resumeId());
+                    if (p.run() == -1) return 0;
+                }
+                continue;
+            }
+            const auto& category = categories[categoryIndex - offset];
             while (true) {
                 std::vector<std::string> chapterLabels;
                 std::vector<std::vector<std::string>> chapterScenes;

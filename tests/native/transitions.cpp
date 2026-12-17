@@ -84,5 +84,62 @@ int main() {
     const auto data = gflvn::readSave((pref / "progress.json").string());
     assert(data.at("read") == json::array({"old","story"}));
     assert(gflvn::readSave((pref / "resume.json").string()).empty());
+    // Exercise a multipage line at two sizes. The checkpoint must stay at
+    // or before the first unread word when the layout changes.
+    std::string words;
+    for (int i = 0; i < 80; ++i) words += "reading ";
+    std::ofstream(scene) << json{{"id", "long"}, {"events", json::array({
+        json{{"t", "say"}, {"text", json::array({words})}}, json{{"t", "end"}}
+    })}};
+    {
+        Player reader(root.string());
+        reader.setup();
+        reader.loadScene(scene);
+        key(SDLK_SPACE); key(SDLK_SPACE); key(SDLK_ESCAPE);
+        assert(reader.run() == -2);
+        for (int i = 0; i < 4; ++i) key(SDLK_RIGHT);
+        for (int row = 1; row < 7; ++row) {
+            key(SDLK_DOWN);
+            key(row == 3 ? SDLK_LEFT : SDLK_RIGHT);
+        }
+        key(SDLK_ESCAPE);
+        assert(reader.showSettings());
+    }
+    const auto original = gflvn::readSave((pref / "resume.json").string());
+    assert(original.at("page") == 1 && original.at("offset") > 0);
+    const auto config = gflvn::readSave((pref / "progress.json").string()).at("settings");
+    assert(config.at("music") == 40 && config.at("effects") == 60);
+    assert(config.at("speed") == 2 && config.at("fontSize") == 28 && config.at("autoSpeed") == 2);
+    assert(config.at("contrast") == true && config.at("reduced") == true);
+    {
+        Player reader(root.string());
+        reader.setup();
+        reader.loadScene(scene, true);
+        key(SDLK_ESCAPE);
+        assert(reader.run() == -2);
+    }
+    const auto reflowed = gflvn::readSave((pref / "resume.json").string());
+    assert(reflowed == original);
+    {
+        Player reader(root.string());
+        reader.setup();
+        reader.loadScene(scene, true);
+        key(SDLK_SPACE); key(SDLK_SPACE); key(SDLK_ESCAPE);
+        assert(reader.run() == -2);
+    }
+    const auto next = gflvn::readSave((pref / "resume.json").string());
+    // Each page of this fixture holds the same number of identical words.
+    const int pageLength = next.at("offset").get<int>() / next.at("page").get<int>();
+    assert(next.at("offset") > original.at("offset"));
+    assert(next.at("offset").get<int>() - pageLength <= original.at("offset").get<int>());
+    assert(pageLength < original.at("offset").get<int>());
+    assert(gflvn::readSave((pref / "progress.json").string()).at("settings") == config);
+    {
+        Player reader(root.string());
+        reader.setup();
+        key(SDLK_r); key(SDLK_ESCAPE);
+        assert(reader.showSettings());
+    }
+    assert(gflvn::readSave((pref / "progress.json").string()).at("settings") == gflvn::ReaderSettings{}.serialize());
     fs::remove_all(root);
 }

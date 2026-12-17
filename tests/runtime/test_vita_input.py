@@ -45,7 +45,7 @@ def test_story_text_is_two_pixels_larger_without_growing_menu_text():
     assert "latinFonts.open(20)" in SOURCE
     assert "latinFonts.open(21)" in SOURCE
     assert "latinFonts.open(12)" in SOURCE
-    assert "std::round(20.0 * value / 50.0)" in SOURCE
+    assert "std::round(settings.fontSize * value / 50.0)" in SOURCE
 
 
 if __name__ == "__main__":

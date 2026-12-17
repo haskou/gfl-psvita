@@ -30,7 +30,7 @@ cmake -B /build -S runtime -DCMAKE_BUILD_TYPE=Release -DGFLVN_BC_SDL2="$BC" \
 make -C /build -j"$(nproc)"
 sh /src/tools/vita/check_console_thread_symbols.sh /build/gflvn
 
-vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0001 -s APP_VER="00.13" "Girl's Frontline" /build/param.sfo
+vita-mksfoex -d ATTRIBUTE2=12 -s TITLE_ID=GFLVN0001 -s APP_VER="00.14" "Girl's Frontline" /build/param.sfo
 vita-pack-vpk -s /build/param.sfo -b /build/gflvn.self /build/gflvn.vpk \
     -a "$PACK/manifest.json=manifest.json" \
     -a "$PACK/chapters.json=chapters.json" \
@@ -44,5 +44,5 @@ python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip()
 
 echo "vpk: /build/gflvn.vpk"
 mkdir -p /src/build
-cp /build/gflvn.vpk /src/build/gflvn-0.13.0.vpk
-sha256sum /src/build/gflvn-0.13.0.vpk
+cp /build/gflvn.vpk /src/build/gflvn-0.14.0.vpk
+sha256sum /src/build/gflvn-0.14.0.vpk

@@ -70,7 +70,7 @@ def test_all_dialogue_font_sizes_reuse_memory_backing():
     assert source.index('std::vector<unsigned char> bytes;') < source.index('std::map<int, Face> faces;')
     setup = SOURCE.split('void Player::setup(', 1)[1].split('int Player::run()', 1)[0]
     assert setup.index('cjkFonts.buffer();') < setup.index('cjkFont = cjkFonts.open(20);')
-    assert '(cjk ? cjkFonts : latinFonts).open(px)' in SOURCE
+    assert 'cjkFonts.open(px)' in SOURCE
     assert 'text-raster-slow' in SOURCE and 'dialogue-paginate-slow' in SOURCE
 
 

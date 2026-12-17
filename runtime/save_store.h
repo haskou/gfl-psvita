@@ -92,7 +92,8 @@ struct Bookmark {
     bool night = false, mask = false, snow = false, sparks = false, flames = false;
     bool black = false, paused = false;
     size_t stageEvent = 0;
+    int offset = -1;
     NLOHMANN_DEFINE_TYPE_INTRUSIVE(Bookmark, scene, kind, background, track, event, eventCount,
-        page, branch, night, mask, snow, sparks, flames, black, paused, stageEvent)
+        page, branch, night, mask, snow, sparks, flames, black, paused, stageEvent, offset)
 };
 }

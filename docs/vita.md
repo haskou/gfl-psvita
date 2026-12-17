@@ -1,4 +1,4 @@
-# Vita 0.13.0
+# Vita 0.14.0
 
 The full English VPK uses **GFLVN0001** and reads its story pack directly
 from the installation. Installing over a prior build replaces that application.
@@ -9,6 +9,28 @@ the latest dialogue page or choice and the current branch. Music restarts
 from the beginning of the track. The backlog starts fresh. Starting another
 scene replaces the checkpoint at its first dialogue or choice. Completing
 the scene clears its checkpoint. Press R in a story to toggle a favorite.
+
+## Reader settings
+
+Open **Settings** on the title screen. Press Up or Down to select a row,
+then Left or Right to adjust it. Touch controls work too. Circle saves the
+changes to `progress.json` and returns to the title. Square resets all
+seven settings without changing reading progress or favorites.
+
+| Setting | Range | Default |
+| --- | --- | --- |
+| Dialogue size | 16–28 px in 2 px steps | 20 px |
+| Text speed | Slow, Normal, Fast, Instant | Normal |
+| Auto speed | 1×–10× | 1× |
+| Music | 0–100% | 50% |
+| Sound effects | 0–100% | 50% |
+| High contrast | White dialogue on an opaque black panel | Off |
+| Reduce motion | Skip flashes, shakes, fades and moving particles | Off |
+
+When the dialogue size changes, Continue opens the page containing the
+saved position. A few words may repeat at the top. The saved position
+stays put until you advance. A checkpoint from 0.13.0 uses the saved page
+number until the first new checkpoint is written.
 
 ## Search and playback
 
@@ -59,7 +81,7 @@ docker run --rm -v "$PWD:/src" gflvn-build-vita sh tools/vita/build_vita.sh /src
 The texture budget is extra storage in the pack, independent of the runtime
 cache limit. Selection counts each image once per scene and skips costly
 padding. Check `build/bc/dxt-audit.json` for individual sizes. The output is
-`build/gflvn-0.13.0.vpk`. Without the patched SDL library, the player
+`build/gflvn-0.14.0.vpk`. Without the patched SDL library, the player
 continues using the original images.
 
 ## Optional external-data build

@@ -3114,7 +3114,7 @@ int Player::pickScene(const std::vector<std::string>& names, const std::string& 
         drawText(query.empty() ? tr("Search", u8"搜索") : query, uiFont,
                  query.empty() ? muted : ink, searchBox.x + 8, searchBox.y + 5);
         SDL_RenderSetClipRect(ren, nullptr);
-        if (titlePage) drawText("0.14  /  Haskō + ATSPwang618", uiFont, muted, listX, footer + 2);
+        if (titlePage) drawText("0.12  /  Haskō + ATSPwang618", uiFont, muted, listX, footer + 2);
         for (int i = first; i < last; ++i) {
             const int y = y0 + (i - first) * rowH;
             if (i + 1 < last) fill({listX + 10, y + rowH - 1, listWidth - 20, 1}, {161,174,186,34});

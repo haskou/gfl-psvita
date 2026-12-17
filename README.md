@@ -1,13 +1,13 @@
 # Girls' Frontline Story Player for PS Vita
 
-**0.14.0** · [Vita setup](docs/vita.md) · [Controls](#controls) · [Build from source](#requirements) · [Report a freeze](#report-a-freeze)
+**0.12.0** · [Vita setup](docs/vita.md) · [Controls](#controls) · [Build from source](#requirements) · [Report a freeze](#report-a-freeze)
 
 Read Girls' Frontline stories on PlayStation Vita at 960 × 544. Browse
 chapters, search the current list, follow dialogue choices and replay scenes
 with music, character portraits and effects. The player remembers which
 scenes you've started or finished.
 
-![Story selection in the English 0.14.0 build, with search, read markers and Vita button hints](docs/story-selection.png)
+![Story selection in the English 0.12.0 build, with search, read markers and Vita button hints](docs/story-selection.png)
 
 ## Playing on Vita
 
@@ -23,7 +23,9 @@ The source checkout excludes the story pack. To build your own VPK, use
 game data you have permission to use. Redistributing a VPK with game data
 requires permission from the relevant rights holders.
 
-## 0.14.0 · Reader settings
+## What’s new since v0.11.0
+
+### Reader settings
 
 Open **Settings** from the title screen to preview dialogue sizes from 16 to
 28 px. Choose a text speed, including instant display, and set auto playback
@@ -33,14 +35,14 @@ other animated effects.
 
 ![Reader settings with a live dialogue preview](docs/reader-settings.png)
 
-## 0.13.0 · Continue and favorites
+### Continue and favorites
 
 - **Continue** resumes the last unfinished scene at its saved dialogue page
   or choice. Opening a scene from the chapter list starts it from the beginning.
 - Press R in a story to add or remove a favorite. Find saved scenes under
   **Favorites** on the title screen.
 
-## Playback features
+### Playback and performance
 
 - Search animated menus with Triangle or a tap. Circle clears the filter.
 - Skip a transition with Cross or return to the menu with Start.
@@ -158,7 +160,7 @@ docker build -t gflvn-build-vita -f tools/docker/Dockerfile.vita tools/docker/
 docker run --rm -v "$PWD:/src" gflvn-build-vita /src/tools/vita/build_vita.sh
 ```
 
-The result is `build/gflvn-0.14.0.vpk` with title ID `GFLVN0001`. The VPK contains
+The result is `build/release/gflvn.vpk` with title ID `GFLVN0001`. The VPK contains
 only a handful of installation entries: scenes, PNGs, and OGGs are stored in
 one seekable `data.gfpak`, avoiding thousands of slow small-file writes in
 VitaShell. The pack is read directly at runtime and is not unpacked again on

@@ -1,4 +1,4 @@
-# Vita 0.14.0
+# Vita 0.12.0
 
 The full English VPK uses **GFLVN0001** and reads its story pack directly
 from the installation. Installing over a prior build replaces that application.
@@ -29,7 +29,7 @@ seven settings without changing reading progress or favorites.
 
 When the dialogue size changes, Continue opens the page containing the
 saved position. A few words may repeat at the top. The saved position
-stays put until you advance. A checkpoint from 0.13.0 uses the saved page
+stays put until you advance. An older checkpoint without a text offset uses the saved page
 number until the first new checkpoint is written.
 
 ## Search and playback
@@ -81,7 +81,7 @@ docker run --rm -v "$PWD:/src" gflvn-build-vita sh tools/vita/build_vita.sh /src
 The texture budget is extra storage in the pack, independent of the runtime
 cache limit. Selection counts each image once per scene and skips costly
 padding. Check `build/bc/dxt-audit.json` for individual sizes. The output is
-`build/gflvn-0.14.0.vpk`. Without the patched SDL library, the player
+`build/release/gflvn.vpk`. Without the patched SDL library, the player
 continues using the original images.
 
 ## Optional external-data build

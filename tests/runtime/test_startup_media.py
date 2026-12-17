@@ -80,12 +80,12 @@ def test_startup_precedes_title_and_title_music_is_started_in_the_menu():
 
 def test_public_release_version_agrees_across_package_and_logger():
     metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.14.0"' in metadata.split("[project]", 1)[1].split("[project.urls]", 1)[0]
+    assert 'version = "0.12.0"' in metadata.split("[project]", 1)[1].split("[project.urls]", 1)[0]
     script = (ROOT / "tools/vita/build_vita_test.sh").read_text(encoding="utf-8")
-    assert "TITLE_ID=GFLVN0002" in script and "APP_VER=00.14" in script
-    assert "GFLVN0002-v0.14.0.vpk" in script
+    assert "TITLE_ID=GFLVN0002" in script and "APP_VER=00.12" in script
+    assert "GFLVN0002-v0.12.0.vpk" in script
     log = (ROOT / "runtime/runtime_log.cpp").read_text(encoding="utf-8")
-    assert "BOOT GFLVN runtime 00.14" in log
+    assert "BOOT GFLVN runtime 00.12" in log
 
 
 if __name__ == "__main__":

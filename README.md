@@ -1,45 +1,60 @@
-# gfl-psvita
+# Girls' Frontline Story Player for PS Vita
 
-Unofficial Girls' Frontline story player for PlayStation Vita. The project
-converts the game's `avgtxt` story scripts into a small JSON event stream and
-replays it with a native-resolution (960×544) SDL2 runtime.
+**0.12.0 Beta** · [Vita setup](docs/vita.md) · [Controls](#controls) · [Build from source](#requirements) · [Report a freeze](#report-a-freeze)
 
-The Vita application includes hierarchical story selection, persistent
-read/progress state, backlog and auto modes, story choices, call presentation,
-scene effects, event artwork, LiveArea metadata, and direct access to a
-seekable single-file asset pack.
+Read Girls' Frontline stories on PlayStation Vita at 960 × 544. Browse
+chapters, search the current list, follow dialogue choices and replay scenes
+with music, character portraits and effects. The player remembers which
+scenes you've started or finished.
 
-> [!IMPORTANT]
-> This repository does not contain the extracted story corpus, game artwork,
-> or game audio. Those files live under the ignored `assets/` directory and
-> must be obtained by the user. Generated VPKs contain that user-supplied data
-> and must not be redistributed without permission from the relevant rights
-> holders.
+![Story selection in the English 0.12.0 build, with search, read markers and Vita button hints](docs/story-selection.png)
 
-This is a fan project. It is not affiliated with or endorsed by MICA Team,
-Sunborn, or Darkwinter.
+## Playing on Vita
 
-## 0.12.0 preview
+- **Full build (GFLVN0001)** — Install your VPK with VitaShell. It includes
+  the story pack. If you're upgrading, back up
+  `ux0:data/GFLVN0001/progress.json` first. Reopening a scene starts it
+  from the beginning.
+- **External-data build (GFLVN0002)** — Install the player separately and
+  supply a matching [external pack](docs/vita.md#optional-external-data-build).
+  This edition shares its title ID with the RE fork and can replace it.
+- **Language** — The data pack selects English or Simplified Chinese.
+  The bundled English build uses the original GFLVN0001 save location.
+
+The source checkout excludes the story pack. To build your own VPK, use
+game data you have permission to use. Redistributing a VPK with game data
+requires permission from the relevant rights holders.
+
+## What's new in 0.12.0
+
+- Search animated menus with Triangle or a tap. Circle clears the filter.
+- Skip a transition with Cross or return to the menu with Start.
+- Read long dialogue across multiple pages and scroll through a cached script.
+- The player preloads backgrounds, portraits and audio during dialogue.
+  [Native texture builds](docs/vita.md#rebuild-with-native-textures) can use
+  BC1/BC3 for frequently shown art and retain the original images as fallbacks.
 
 Thanks to **[ATSPwang618](https://github.com/ATSPwang618/gfl-psvita-RE/tree/c82e7ab6049ae03b786d16cfb44e58613bbd8da3)**
-for the RE fork. We merged its runtime and tools, including the SDL2 GXM
-patch, menu animation, dialogue pagination, Chinese import support, font
-buffering, audio prefetch, sprite fallback and VitaDeck/CatLog diagnostics.
-See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
+for the RE fork. This version integrates its SDL2 GXM patch, menu rendering,
+pagination, Chinese import tools, font and audio buffering, sprite fallback
+and VitaDeck/CatLog diagnostics. See [third-party notices](THIRD_PARTY_NOTICES.md)
+for full credits.
 
-This version keeps the English data and the original GFLVN0001 save path.
-It restores search in the animated menus, adds background prefetch, responds
-to controls during transitions and selects frequently used art for native
-BC1/BC3 upload. The original images stay in the pack as fallbacks.
-See [Vita builds and diagnostics](docs/vita.md).
+## Beta testing
 
-## Project status
+The English test VPK passed integrity checks for all 3,582 original scenes
+and 283 additional native textures. Four scenes completed automated playback
+on desktop. We still need to verify long sessions, suspend and resume,
+and native texture rendering on physical Vita hardware.
 
-The project is alpha software. The complete current English story corpus can
-be imported and packaged, and clean VPK installations boot in Vita3K. Real
-hardware validation is ongoing. Story presentation is still being compared
-against gfStory-en scene by scene; bug reports should include the category,
-chapter, story title, and exact line where a discrepancy occurs.
+### Report a freeze
+
+[Open an issue](https://github.com/haskou/gfl-psvita/issues/new) with the
+build, device, chapter, last visible line and action that triggered the freeze.
+Mention whether the music continued and whether Start still opened the menu.
+If you can reproduce it, try the same scene with
+[`disable-bc` enabled](docs/vita.md#troubleshooting-on-hardware) and include
+any VitaDeck or CatLog output.
 
 ## Repository layout
 
@@ -48,8 +63,8 @@ src/gflvn/           Python avgtxt parser, asset resolver, and IR exporter
 runtime/             Shared C++/SDL2 desktop and Vita player
 runtime/sce_sys/     Vita icon and LiveArea resources
 tools/               Import, extraction, chapter, packaging, and build tools
-tools/docker/              Reproducible extraction and VitaSDK environments
-tests/               Test support and golden data
+tools/docker/        Reproducible extraction and VitaSDK environments
+tests/               Python and native C++ regression tests
 assets/              Generated scenes/media; ignored by Git
 research/            Local upstream data/reference clones; ignored by Git
 ```
@@ -118,7 +133,9 @@ python3 tools/importers/build_chapter_tree.py
 
 ### PlayStation Vita
 
-Build the VitaSDK image, then generate the VPK:
+For a standard build with original images, run the commands below. For
+BC1/BC3 support, build the Docker image first, then follow the
+[native texture instructions](docs/vita.md#rebuild-with-native-textures).
 
 ```sh
 docker build -t gflvn-build-vita -f tools/docker/Dockerfile.vita tools/docker/
@@ -164,10 +181,12 @@ The on-screen footer shows context-specific controls in chapter selection.
 
 ## Tests
 
-Run every test that is available in the current checkout:
+Run the Python suite from the repository root. After the desktop build,
+run the native tests with CTest.
 
 ```sh
 python3 tests/run.py
+ctest --test-dir build/desktop --output-on-failure
 ```
 
 Pure parser/runtime metadata tests run in a fresh clone. Corpus acceptance
@@ -175,8 +194,8 @@ tests report `SKIP` until their ignored `research/` or `assets/` prerequisites
 exist. With a complete local import they additionally verify all 3,582 scenes,
 chapter reachability, asset resolution, Vita-sized sprites, and pack inputs.
 
-The GitHub Actions workflow runs the clean-checkout Python suite and compiles
-the desktop runtime on every push and pull request.
+GitHub Actions runs the Python suite, builds the desktop player and runs
+the native tests on pushes and pull requests.
 
 ## Data and implementation references
 
@@ -190,6 +209,7 @@ the desktop runtime on every push and pull request.
 
 ## Licensing
 
+This unofficial fan project is independent of MICA Team, Sunborn and Darkwinter.
 Original source code is available under the [MIT License](LICENSE).
 Third-party components, fonts, game materials, names, and trademarks retain
 their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
